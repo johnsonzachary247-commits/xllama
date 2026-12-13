@@ -110,6 +110,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void SendNyxMessage();
     void OnNyxReply(std::string const& output_text); // UI thread, turn complete
     winrt::fire_and_forget SpeakNyxAsync(std::wstring text);
+    void SetNyxSpeaking(bool speaking); // portrait mouth-pulse timer
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
@@ -344,6 +345,10 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxVoiceButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxBackButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxTalkButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
+    winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};
+    int m_nyxMouthPhase{0};
     winrt::Windows::UI::Xaml::Controls::MediaElement m_nyxPlayer{nullptr};
     bool m_nyx_mode{false};
     bool m_nyx_voice{true};

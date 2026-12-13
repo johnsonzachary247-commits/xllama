@@ -68,9 +68,13 @@ void MainPageController::BuildNyxOverlay() {
 
     // Avatar slot. Replace Assets\nyx.png with Nyx's portrait; until then the
     // package ships a placeholder. Stretch::Uniform keeps her whole on TV.
-    auto avatar = Image();
+    auto& avatar = m_nyxAvatar;
+    avatar = Image();
     avatar.Stretch(Stretch::Uniform);
     avatar.HorizontalAlignment(HorizontalAlignment::Center);
+    // Mouth pulse scales from the portrait centre while she speaks.
+    avatar.RenderTransformOrigin({0.5f, 0.5f});
+    avatar.RenderTransform(ScaleTransform());
     BitmapImage bitmap;
     bitmap.UriSource(winrt::Windows::Foundation::Uri(L"ms-appx:///Assets/nyx.png"));
     avatar.Source(bitmap);
@@ -93,12 +97,15 @@ void MainPageController::BuildNyxOverlay() {
     back_col.Width(GridLengthHelper::Auto());
     ColumnDefinition voice_col;
     voice_col.Width(GridLengthHelper::Auto());
+    ColumnDefinition talk_col;
+    talk_col.Width(GridLengthHelper::Auto());
     ColumnDefinition text_col;
     text_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     ColumnDefinition send_col;
     send_col.Width(GridLengthHelper::Auto());
     input_grid.ColumnDefinitions().Append(back_col);
     input_grid.ColumnDefinitions().Append(voice_col);
+    input_grid.ColumnDefinitions().Append(talk_col);
     input_grid.ColumnDefinitions().Append(text_col);
     input_grid.ColumnDefinitions().Append(send_col);
 
@@ -115,23 +122,32 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxVoiceButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
     Grid::SetColumn(m_nyxVoiceButton, 1);
 
+    // Voice-in: toggles the app's existing Whisper dictation (mic capture +
+    // transcription); FinishDictation sends the transcript as her turn.
+    m_nyxTalkButton = Button();
+    m_nyxTalkButton.Content(make_icon_label(0xE720, L"Talk"));
+    m_nyxTalkButton.MinWidth(104);
+    m_nyxTalkButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+    Grid::SetColumn(m_nyxTalkButton, 2);
+
     m_nyxInput = TextBox();
-    m_nyxInput.PlaceholderText(L"Talk to Nyx (gamepad A opens keyboard)...");
+    m_nyxInput.PlaceholderText(L"Talk to Nyx, or type (gamepad A opens keyboard)...");
     m_nyxInput.FontSize(20);
     m_nyxInput.IsSpellCheckEnabled(false);
     prepare_pad_text_box(m_nyxInput);
     m_nyxInput.IsFocusEngagementEnabled(true);
-    Grid::SetColumn(m_nyxInput, 2);
+    Grid::SetColumn(m_nyxInput, 3);
 
     auto& send = m_nyxSendButton;
     send = Button();
     send.Content(make_icon_label(0xE724, L"Send"));
     send.MinWidth(104);
     send.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
-    Grid::SetColumn(send, 3);
+    Grid::SetColumn(send, 4);
 
     input_grid.Children().Append(back);
     input_grid.Children().Append(m_nyxVoiceButton);
+    input_grid.Children().Append(m_nyxTalkButton);
     input_grid.Children().Append(m_nyxInput);
     input_grid.Children().Append(send);
     m_nyxOverlay.Children().Append(input_grid);
@@ -158,7 +174,7 @@ void MainPageController::EnterNyxMode() {
     // KV cache must not carry the old system prompt into her turns.
     NewChat();
     m_kv_valid = false;
-    m_nyxCaption.Text(L"Nyx is here. Say something.");
+    m_nyxCaption.Text(L"Nyx is here. Press Talk and speak, or type.");
     m_nyxOverlay.Visibility(Visibility::Visible);
     m_nyxInput.Focus(FocusState::Programmatic);
 }
@@ -170,6 +186,7 @@ void MainPageController::ExitNyxMode() {
     m_system_prompt = m_saved_system_prompt;
     if (m_nyxPlayer)
         m_nyxPlayer.Stop();
+    SetNyxSpeaking(false);
     m_nyxOverlay.Visibility(Visibility::Collapsed);
     // Next chat turn re-prefills with the restored system prompt.
     m_kv_valid = false;
@@ -213,6 +230,7 @@ winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
             co_return;
         self->m_nyxPlayer.SetSource(stream, stream.ContentType());
         self->m_nyxPlayer.Play();
+        self->SetNyxSpeaking(true);
     } catch (...) {
         // Speech is best-effort: the caption already shows her words. Never
         // let a TTS failure take the app down (fire_and_forget + terminate).
@@ -234,14 +252,77 @@ void MainPageController::WireNyxButtons() {
             s->m_nyx_voice = !s->m_nyx_voice;
             s->m_nyxVoiceButton.Content(
                 make_icon_label(0xE767, s->m_nyx_voice ? L"Voice on" : L"Voice off"));
-            if (!s->m_nyx_voice && s->m_nyxPlayer)
+            if (!s->m_nyx_voice && s->m_nyxPlayer) {
                 s->m_nyxPlayer.Stop();
+                s->SetNyxSpeaking(false);
+            }
         }
     });
     m_nyxSendButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock())
             s->SendNyxMessage();
     });
+    m_nyxTalkButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto s = weak.lock()) {
+    #ifdef XLLAMA_GUI_DICTATION
+            // Toggle: press once to record, again to stop and send. First
+            // press runs the existing setup/consent/download flow.
+            if (s->m_nyxPlayer)
+                s->m_nyxPlayer.Stop(); // don't transcribe her own voice
+            s->SetNyxSpeaking(false);
+            s->BeginDictation(/*hold=*/false);
+    #else
+            s->m_nyxCaption.Text(L"Voice input is not in this build.");
+    #endif
+        }
+    });
+    m_nyxPlayer.MediaEnded([weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto s = weak.lock())
+            s->SetNyxSpeaking(false);
+    });
+    m_nyxPlayer.MediaFailed(
+        [weak](IInspectable const&,
+               winrt::Windows::UI::Xaml::ExceptionRoutedEventArgs const&) {
+            if (auto s = weak.lock())
+                s->SetNyxSpeaking(false);
+        });
+}
+
+// Minimal mouth movement: while speech plays, pulse the portrait scale on a
+// short timer (a talking bob, not lip-sync). Stops on MediaEnded/Failed,
+// voice off, or leaving Nyx mode, restoring scale 1.
+void MainPageController::SetNyxSpeaking(bool speaking) {
+    using namespace winrt::Windows::UI::Xaml::Media;
+    if (!speaking) {
+        if (m_nyxMouthTimer)
+            m_nyxMouthTimer.Stop();
+        if (m_nyxAvatar) {
+            if (auto scale = m_nyxAvatar.RenderTransform().try_as<ScaleTransform>()) {
+                scale.ScaleX(1.0);
+                scale.ScaleY(1.0);
+            }
+        }
+        return;
+    }
+    if (!m_nyxMouthTimer) {
+        m_nyxMouthTimer = DispatcherTimer{};
+        m_nyxMouthTimer.Interval(std::chrono::milliseconds(130));
+        std::weak_ptr<MainPageController> weak = weak_from_this();
+        m_nyxMouthTimer.Tick([weak](IInspectable const&, IInspectable const&) {
+            auto s = weak.lock();
+            if (!s || !s->m_nyxAvatar)
+                return;
+            auto scale = s->m_nyxAvatar.RenderTransform().try_as<ScaleTransform>();
+            if (!scale)
+                return;
+            // Alternate open/closed beats; small enough to read as talking,
+            // not bouncing.
+            const bool open = (++s->m_nyxMouthPhase % 2) == 0;
+            scale.ScaleY(open ? 1.012 : 0.998);
+            scale.ScaleX(open ? 0.997 : 1.002);
+        });
+    }
+    m_nyxMouthTimer.Start();
 }
 
 } // namespace xllama

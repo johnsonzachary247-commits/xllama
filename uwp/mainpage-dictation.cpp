@@ -438,6 +438,17 @@ void MainPageController::FinishDictation(::xllama::DictationOutcome const& outco
         SetStatus(::xllama::dictation_status(outcome),
                   outcome.result == ::xllama::DictationResult::NoSpeech ? StatusKind::Info
                                                                         : StatusKind::Error);
+        if (m_nyx_mode && m_nyxCaption)
+            m_nyxCaption.Text(winrt::hstring(::xllama::dictation_status(outcome).c_str()));
+        return;
+    }
+    if (m_nyx_mode) {
+        // Voice-in conversation: the transcript is her next turn, sent at
+        // once (unlike chat dictation, which never sends).
+        std::wstring heard = ::xllama::utf8_to_wstring(outcome.text);
+        m_nyxCaption.Text(winrt::hstring((L"You: " + heard).c_str()));
+        m_nyxInput.Text(winrt::hstring(heard.c_str()));
+        SendNyxMessage();
         return;
     }
     // At the caret, replacing a selection, and never sent: the user reads it

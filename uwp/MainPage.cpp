@@ -618,6 +618,11 @@ void MainPageController::SetStatus(std::wstring const& msg, StatusKind kind) {
         m_statusText.Text(msg);
         break;
     }
+    // Nyx overlay covers the status line: mirror dictation progress (mic
+    // opening, recording meter, transcribing, consent) into her caption so
+    // voice-in is usable from the couch.
+    if (m_nyx_mode && m_dictation_busy.load() && m_nyxCaption)
+        m_nyxCaption.Text(winrt::hstring(msg.c_str()));
 }
 
 void MainPageController::SetRunning(bool running) {
