@@ -334,8 +334,26 @@ void MainPageController::TickDictation() {
         StopDictation();
         return;
     }
+    // Nyx conversation: end the turn on a natural pause (speech heard, then
+    // ~1.5 s quiet) so he never has to press anything mid-flow.
+    if (m_nyx_mode && m_nyx_conversation && seconds > 1.0) {
+        const float level = m_mic->level();
+        if (level > 0.01f) {
+            m_nyx_heard_speech = true;
+            m_nyx_quiet_ticks = 0;
+        } else if (m_nyx_heard_speech && level < 0.005f) {
+            if (++m_nyx_quiet_ticks >= 6) {
+                StopDictation();
+                return;
+            }
+        } else {
+            m_nyx_quiet_ticks = 0;
+        }
+    }
     std::wstring line =
         ::xllama::format_recording_status(seconds, m_mic->level(), m_dictation_hold);
+    if (m_nyx_mode && m_nyxCaption)
+        m_nyxCaption.Text(winrt::hstring(line.c_str()));
     if (!m_dictation_note.empty())
         line = m_dictation_note + L" " + line;
     SetStatus(line, StatusKind::Working);
@@ -440,6 +458,8 @@ void MainPageController::FinishDictation(::xllama::DictationOutcome const& outco
                                                                         : StatusKind::Error);
         if (m_nyx_mode && m_nyxCaption)
             m_nyxCaption.Text(winrt::hstring(::xllama::dictation_status(outcome).c_str()));
+        if (m_nyx_mode && outcome.result == ::xllama::DictationResult::NoSpeech)
+            ResumeNyxListening();
         return;
     }
     if (m_nyx_mode) {

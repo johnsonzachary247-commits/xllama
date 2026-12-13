@@ -183,6 +183,10 @@ void MainPageController::ExitNyxMode() {
     if (!m_nyx_mode)
         return;
     m_nyx_mode = false;
+    m_nyx_conversation = false;
+#ifdef XLLAMA_GUI_DICTATION
+    DiscardDictation();
+#endif
     m_system_prompt = m_saved_system_prompt;
     if (m_nyxPlayer)
         m_nyxPlayer.Stop();
@@ -210,6 +214,8 @@ void MainPageController::OnNyxReply(std::string const& output_text) {
     m_nyxCaption.Text(winrt::hstring(spoken.c_str()));
     if (m_nyx_voice && !spoken.empty())
         SpeakNyxAsync(spoken);
+    else
+        ResumeNyxListening();
 }
 
 winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
@@ -265,11 +271,27 @@ void MainPageController::WireNyxButtons() {
     m_nyxTalkButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock()) {
     #ifdef XLLAMA_GUI_DICTATION
-            // Toggle: press once to record, again to stop and send. First
-            // press runs the existing setup/consent/download flow.
+            if (s->m_nyx_conversation) {
+                // Second press while listening sends what he said; the loop
+                // stays on and resumes after her spoken reply. Pressing Talk
+                // while she speaks/thinks turns the loop off.
+                if (s->m_dictation_state == DictationState::Recording) {
+                    s->StopDictation();
+                    return;
+                }
+                s->m_nyx_conversation = false;
+                s->m_nyxTalkButton.Content(make_icon_label(0xE720, L"Talk"));
+                s->m_nyxCaption.Text(L"Voice conversation off.");
+                return;
+            }
+            s->m_nyx_conversation = true;
+            s->m_nyxTalkButton.Content(make_icon_label(0xE720, L"Listening"));
             if (s->m_nyxPlayer)
                 s->m_nyxPlayer.Stop(); // don't transcribe her own voice
             s->SetNyxSpeaking(false);
+            s->m_nyx_heard_speech = false;
+            s->m_nyx_quiet_ticks = 0;
+            s->m_nyxCaption.Text(L"Listening... speak, then pause.");
             s->BeginDictation(/*hold=*/false);
     #else
             s->m_nyxCaption.Text(L"Voice input is not in this build.");
@@ -277,15 +299,34 @@ void MainPageController::WireNyxButtons() {
         }
     });
     m_nyxPlayer.MediaEnded([weak](IInspectable const&, RoutedEventArgs const&) {
-        if (auto s = weak.lock())
+        if (auto s = weak.lock()) {
             s->SetNyxSpeaking(false);
+            s->ResumeNyxListening();
+        }
     });
     m_nyxPlayer.MediaFailed(
         [weak](IInspectable const&,
                winrt::Windows::UI::Xaml::ExceptionRoutedEventArgs const&) {
-            if (auto s = weak.lock())
+            if (auto s = weak.lock()) {
                 s->SetNyxSpeaking(false);
+                s->ResumeNyxListening();
+            }
         });
+}
+
+// Free-flowing loop: after her reply (spoken or not), go back to listening
+// until Talk is pressed again or B cancels.
+void MainPageController::ResumeNyxListening() {
+#ifdef XLLAMA_GUI_DICTATION
+    if (!m_nyx_mode || !m_nyx_conversation || m_is_running.load())
+        return;
+    if (m_dictation_state != DictationState::Idle)
+        return;
+    m_nyx_heard_speech = false;
+    m_nyx_quiet_ticks = 0;
+    m_nyxCaption.Text(L"Listening... speak, then pause.");
+    BeginDictation(/*hold=*/false);
+#endif
 }
 
 // Minimal mouth movement: while speech plays, pulse the portrait scale on a

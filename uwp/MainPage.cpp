@@ -420,7 +420,21 @@ void MainPageController::Init() {
             if (auto s = self.lock()) {
                 // B leaves the Nyx overlay when idle; while she is generating
                 // it keeps its cancel meaning.
-                if (s->m_nyx_mode && !s->m_is_running.load())
+                if (s->m_nyx_mode && s->m_nyx_conversation) {
+                    // B cancels the voice loop (and any live recording or
+                    // speech) before it means leave/cancel-generation.
+                    s->m_nyx_conversation = false;
+                    s->m_nyxTalkButton.Content(make_icon_label(0xE720, L"Talk"));
+#ifdef XLLAMA_GUI_DICTATION
+                    s->DiscardDictation();
+#endif
+                    if (s->m_nyxPlayer)
+                        s->m_nyxPlayer.Stop();
+                    s->SetNyxSpeaking(false);
+                    s->m_nyxCaption.Text(L"Voice conversation off.");
+                    if (s->m_is_running.load())
+                        s->OnCancelClick(nullptr, RoutedEventArgs{});
+                } else if (s->m_nyx_mode && !s->m_is_running.load())
                     s->ExitNyxMode();
                 else
                     s->OnCancelClick(nullptr, RoutedEventArgs{});
