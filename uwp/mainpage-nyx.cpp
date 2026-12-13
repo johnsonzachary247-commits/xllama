@@ -7,6 +7,8 @@
 
 #include "mainpage-internal.h"
 
+#include <winrt/Windows.Media.Core.h>
+#include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.Media.SpeechSynthesis.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 
@@ -152,12 +154,13 @@ void MainPageController::BuildNyxOverlay() {
     input_grid.Children().Append(send);
     m_nyxOverlay.Children().Append(input_grid);
 
-    // Hidden player for synthesized speech; audio goes to the TV output.
-    m_nyxPlayer = MediaElement();
-    m_nyxPlayer.Visibility(Visibility::Collapsed);
-    m_nyxPlayer.AutoPlay(false);
-    Grid::SetRow(m_nyxPlayer, 0);
-    m_nyxOverlay.Children().Append(m_nyxPlayer);
+    // Player for synthesized speech; audio goes to the TV output. A
+    // MediaPlayer, not a collapsed MediaElement: a collapsed element in the
+    // visual tree produced no audible speech on the console.
+    m_nyxPlayer = winrt::Windows::Media::Playback::MediaPlayer();
+    m_nyxPlayer.AudioCategory(
+        winrt::Windows::Media::Playback::MediaPlayerAudioCategory::Speech);
+    m_nyxPlayer.Volume(1.0);
 }
 
 void MainPageController::EnterNyxMode() {
@@ -189,7 +192,7 @@ void MainPageController::ExitNyxMode() {
 #endif
     m_system_prompt = m_saved_system_prompt;
     if (m_nyxPlayer)
-        m_nyxPlayer.Stop();
+        m_nyxPlayer.Pause();
     SetNyxSpeaking(false);
     m_nyxOverlay.Visibility(Visibility::Collapsed);
     // Next chat turn re-prefills with the restored system prompt.
@@ -231,10 +234,18 @@ winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
                 break;
             }
         }
+        ::xllama::log_output(("[xllama] nyx: speaking, " +
+                              std::to_string(SpeechSynthesizer::AllVoices().Size()) +
+                              " voices installed\n")
+                                 .c_str());
         auto stream = co_await synth.SynthesizeTextToStreamAsync(winrt::hstring(text.c_str()));
         if (!self->m_nyx_mode || !self->m_nyx_voice)
             co_return;
-        self->m_nyxPlayer.SetSource(stream, stream.ContentType());
+        ::xllama::log_output(("[xllama] nyx: synthesized " + std::to_string(stream.Size()) +
+                              " bytes\n")
+                                 .c_str());
+        self->m_nyxPlayer.Source(winrt::Windows::Media::Core::MediaSource::CreateFromStream(
+            stream, stream.ContentType()));
         self->m_nyxPlayer.Play();
         self->SetNyxSpeaking(true);
     } catch (...) {
@@ -259,7 +270,7 @@ void MainPageController::WireNyxButtons() {
             s->m_nyxVoiceButton.Content(
                 make_icon_label(0xE767, s->m_nyx_voice ? L"Voice on" : L"Voice off"));
             if (!s->m_nyx_voice && s->m_nyxPlayer) {
-                s->m_nyxPlayer.Stop();
+                s->m_nyxPlayer.Pause();
                 s->SetNyxSpeaking(false);
             }
         }
@@ -287,7 +298,7 @@ void MainPageController::WireNyxButtons() {
             s->m_nyx_conversation = true;
             s->m_nyxTalkButton.Content(make_icon_label(0xE720, L"Listening"));
             if (s->m_nyxPlayer)
-                s->m_nyxPlayer.Stop(); // don't transcribe her own voice
+                s->m_nyxPlayer.Pause(); // don't transcribe her own voice
             s->SetNyxSpeaking(false);
             s->m_nyx_heard_speech = false;
             s->m_nyx_quiet_ticks = 0;
@@ -298,15 +309,21 @@ void MainPageController::WireNyxButtons() {
     #endif
         }
     });
-    m_nyxPlayer.MediaEnded([weak](IInspectable const&, RoutedEventArgs const&) {
+    m_nyxPlayer.MediaEnded(
+        [weak](winrt::Windows::Media::Playback::MediaPlayer const&, IInspectable const&) {
         if (auto s = weak.lock()) {
             s->SetNyxSpeaking(false);
             s->ResumeNyxListening();
         }
     });
     m_nyxPlayer.MediaFailed(
-        [weak](IInspectable const&,
-               winrt::Windows::UI::Xaml::ExceptionRoutedEventArgs const&) {
+        [weak](winrt::Windows::Media::Playback::MediaPlayer const&,
+               winrt::Windows::Media::Playback::MediaPlayerFailedEventArgs const& args) {
+            ::xllama::log_output(("[xllama] nyx: playback failed: " +
+                                  ::xllama::wstring_to_utf8(std::wstring(
+                                      args.ErrorMessage().c_str())) +
+                                  "\n")
+                                     .c_str());
             if (auto s = weak.lock()) {
                 s->SetNyxSpeaking(false);
                 s->ResumeNyxListening();

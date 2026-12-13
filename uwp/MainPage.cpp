@@ -429,7 +429,7 @@ void MainPageController::Init() {
                     s->DiscardDictation();
 #endif
                     if (s->m_nyxPlayer)
-                        s->m_nyxPlayer.Stop();
+                        s->m_nyxPlayer.Pause();
                     s->SetNyxSpeaking(false);
                     s->m_nyxCaption.Text(L"Voice conversation off.");
                     if (s->m_is_running.load())
