@@ -505,6 +505,7 @@
     <ClCompile Include="mainpage-image.cpp" />
     <ClCompile Include="mainpage-inference.cpp" />
     <ClCompile Include="mainpage-model.cpp" />
+    <ClCompile Include="mainpage-nyx.cpp" />
     <ClCompile Include="mainpage-personalize.cpp" />
     <ClCompile Include="mainpage-settings.cpp" />
     <ClCompile Include="model-downloader.cpp" />

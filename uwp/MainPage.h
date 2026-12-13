@@ -99,6 +99,17 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     std::string ApAddressStateLine() const;
     #endif
     void BuildUI();
+    // Nyx companion overlay (mainpage-nyx.cpp, Xbox wrapper fork): full-screen
+    // presence over the chat UI, persona system prompt, SpeechSynthesizer
+    // voice-out. Enter/exit swap m_system_prompt and start a fresh chat so
+    // Nyx history and KV never mix with the chat UI's.
+    void BuildNyxOverlay();
+    void WireNyxButtons(); // from Init(), once shared ownership exists
+    void EnterNyxMode();
+    void ExitNyxMode();
+    void SendNyxMessage();
+    void OnNyxReply(std::string const& output_text); // UI thread, turn complete
+    winrt::fire_and_forget SpeakNyxAsync(std::wstring text);
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
@@ -326,6 +337,17 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Bottom bar, between Image and Run: reveals the LAN address in the header.
     winrt::Windows::UI::Xaml::Controls::Button m_addressButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_dictateButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Grid m_nyxOverlay{nullptr};
+    winrt::Windows::UI::Xaml::Controls::TextBlock m_nyxCaption{nullptr};
+    winrt::Windows::UI::Xaml::Controls::TextBox m_nyxInput{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxVoiceButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxBackButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::MediaElement m_nyxPlayer{nullptr};
+    bool m_nyx_mode{false};
+    bool m_nyx_voice{true};
+    std::string m_saved_system_prompt;
     winrt::Windows::UI::Xaml::DispatcherTimer m_flush_timer{nullptr};
     winrt::event_token m_flush_tick_token{};
 

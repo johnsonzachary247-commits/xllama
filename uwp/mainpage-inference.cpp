@@ -755,6 +755,9 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 self->SaveCurrentConversation();
                 if (complete && !output_text.empty())
                     self->FinalizeStreamedTurn(output_text);
+                // Nyx overlay: caption + spoken reply (mainpage-nyx.cpp).
+                if (self->m_nyx_mode && complete && !output_text.empty())
+                    self->OnNyxReply(output_text);
                 else if (!complete)
                     self->RenderConversation();
             });

@@ -275,6 +275,14 @@ void MainPageController::BuildUI() {
     m_dictateButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
     #endif
 
+    // Nyx companion overlay entry (Xbox wrapper fork). Icon-only to keep the
+    // bottom bar inside the TV-safe width; tooltip via AutomationProperties
+    // is not set, the overlay itself explains on open.
+    m_nyxButton = Button();
+    m_nyxButton.Content(make_icon_label(0xE77B, L"Nyx"));
+    m_nyxButton.MinWidth(84);
+    m_nyxButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+
     m_runButton = Button();
     m_runButton.Content(make_icon_label(0xE768, L"Run"));
     m_runButton.MinWidth(104);
@@ -297,6 +305,7 @@ void MainPageController::BuildUI() {
     #ifdef XLLAMA_GUI_DICTATION
     btnPanel.Children().Append(m_dictateButton);
     #endif
+    btnPanel.Children().Append(m_nyxButton);
     btnPanel.Children().Append(m_runButton);
     btnPanel.Children().Append(m_cancelButton);
 
@@ -309,7 +318,12 @@ void MainPageController::BuildUI() {
     outerGrid.Children().Append(bodyGrid);
     outerGrid.Children().Append(footer);
 
-    m_root.Content(outerGrid);
+    // Nyx overlay sits above the chat grid in a shared root grid.
+    BuildNyxOverlay();
+    Grid rootGrid;
+    rootGrid.Children().Append(outerGrid);
+    rootGrid.Children().Append(m_nyxOverlay);
+    m_root.Content(rootGrid);
 
     // Dark theme fallback on desktop (Xbox inherits from Application)
     m_root.RequestedTheme(ElementTheme::Dark);
@@ -368,6 +382,11 @@ void MainPageController::Init() {
         if (auto s = self.lock())
             s->ShowHistory();
     });
+    m_nyxButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
+        if (auto s = self.lock())
+            s->EnterNyxMode();
+    });
+    WireNyxButtons();
     #ifndef XLLAMA_STORE_SKU
     m_imageButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = self.lock())
@@ -398,8 +417,14 @@ void MainPageController::Init() {
     nav.BackRequested(
         [self](IInspectable const&, winrt::Windows::UI::Core::BackRequestedEventArgs const& e) {
             e.Handled(true); // suppress the shell exit even if the page is gone
-            if (auto s = self.lock())
-                s->OnCancelClick(nullptr, RoutedEventArgs{});
+            if (auto s = self.lock()) {
+                // B leaves the Nyx overlay when idle; while she is generating
+                // it keeps its cancel meaning.
+                if (s->m_nyx_mode && !s->m_is_running.load())
+                    s->ExitNyxMode();
+                else
+                    s->OnCancelClick(nullptr, RoutedEventArgs{});
+            }
         });
 
     // Gamepad keys: View = clear output, Y = jump to prompt
