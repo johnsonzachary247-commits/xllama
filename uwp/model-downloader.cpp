@@ -505,13 +505,36 @@ IAsyncAction ModelDownloader::DownloadAsync(std::wstring hf_repo_url, std::wstri
                 Buffer buf(kBufSize);
 
                 const uint64_t bytes_before = bytes_done;
+                uint64_t file_bytes = 0;
                 bool read_failed = false;
                 bool write_failed = false;
                 for (;;) {
+                    // The catalogue pin is the exact size (model_file_plan.h):
+                    // once every pinned byte is written the file is complete
+                    // and the SHA-256 check below decides. Do not wait for
+                    // the stream to signal EOF — a CDN connection that stays
+                    // open after the last byte hung the whisper-base download
+                    // at its full 382 MiB forever.
+                    if (f.approx_bytes > 0 && file_bytes >= f.approx_bytes)
+                        break;
                     IBuffer read_buf{nullptr};
                     try {
-                        read_buf = co_await content_stream.ReadAsync(buf, kBufSize,
-                                                                     InputStreamOptions::Partial);
+                        auto read_op = content_stream.ReadAsync(buf, kBufSize,
+                                                                InputStreamOptions::Partial);
+                        // Stall watchdog: one 256 KB read that has not
+                        // completed in 60 s is a hung transfer, not a slow
+                        // one. Cancel it so the attempt loop retries instead
+                        // of the progress display freezing indefinitely.
+                        for (int waited_s = 0;
+                             read_op.Status() == AsyncStatus::Started && waited_s < 60; ++waited_s)
+                            co_await winrt::resume_after(std::chrono::seconds(1));
+                        if (read_op.Status() == AsyncStatus::Started) {
+                            read_op.Cancel();
+                            last_err = L"Download stalled on " + f.filename;
+                            read_failed = true;
+                        } else {
+                            read_buf = co_await read_op;
+                        }
                     } catch (...) {
                         last_err = L"Read error on " + f.filename;
                         read_failed = true;
@@ -539,6 +562,7 @@ IAsyncAction ModelDownloader::DownloadAsync(std::wstring hf_repo_url, std::wstri
                         break;
 
                     bytes_done += read_buf.Length();
+                    file_bytes += read_buf.Length();
 
                     if (bytes_done % (512 * 1024) < kBufSize) {
                         auto snap_done = bytes_done;
