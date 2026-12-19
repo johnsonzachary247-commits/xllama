@@ -171,11 +171,15 @@ def check_catalogue_measurements(cat: dict, rows: list[dict], err, good) -> None
 
 def check_no_models_in_package(err, good, root: Path = ROOT) -> None:
     """No model ships in the MSIX (Developer Mode or Store): the project items
-    may package the catalogue, never a weight file or a model directory."""
+    may package the catalogue, never a weight file or a model directory.
+    Nyx fork exception: whisper-base-cpu-fp32 is bundled so dictation needs
+    no download; its files are fetched at build time, never committed."""
     text = (root / "uwp/xllama.vcxproj").read_text(encoding="utf-8")
     bad = []
     for include in re.findall(r'<(?:None|Content)\s+Include="([^"]+)"', text):
         path = include.replace("\\", "/").casefold()
+        if path.startswith("models/whisper-base-cpu-fp32/"):
+            continue
         if re.search(r"\.(gguf|onnx|onnx\.data|safetensors|pt|pth|ckpt)$", path) or (
             path.startswith("models/") and path != "models/manifest.json"
         ):

@@ -149,6 +149,13 @@ runs:
       shell: pwsh
       run: '& $env:CCACHE_EXE --zero-stats'
 
+    # Nyx fork: Whisper base (CPU) is bundled in the MSIX so dictation needs
+    # no download. Fetched from the pinned models-v1 release, SHA-256
+    # checked against the catalogue; never committed to git.
+    - name: Fetch bundled Whisper base model
+      shell: bash
+      run: python scripts/fetch-bundled-whisper.py
+
     - name: Build UWP package
       # Store identity secrets, when present, come from the calling step env
       # (build-uwp.yml store job). This step does not put them on argv or log

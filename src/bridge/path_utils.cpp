@@ -139,8 +139,24 @@ std::string resolve_model_path(const std::string& filename) {
     if (!primary_w_for_check.empty() && dir_is_valid_model(primary_w_for_check))
         return primary; // model found in LocalFolder (ORT or GGUF)
 
-    // No model ships in the package (check-coherence.py, msix_sbom.py), so
-    // InstalledPath has no model directory to fall back to.
+    // Nyx fork: Whisper base ships in the package (uwp/models/
+    // whisper-base-cpu-fp32, fetched at build time), so a model that is not
+    // in LocalState may still be bundled under InstalledPath\models\<name>.
+    // IsModelProvisioned already checks that directory; resolve to it here
+    // so the loader reads the bundled copy instead of downloading. A
+    // LocalState copy (above) still wins, so other models download as before.
+    try {
+        const std::wstring installed =
+            std::wstring(winrt::Windows::ApplicationModel::Package::Current()
+                             .InstalledPath()
+                             .c_str()) +
+            L"\\models\\" + utf8_to_wstring(filename);
+        if (dir_is_valid_model(installed)) {
+            log_output("[xllama] model found in package (bundled)\n");
+            return wstring_to_utf8(installed);
+        }
+    } catch (...) {
+    }
 
     #ifndef XLLAMA_STORE_SKU
     // Fallback: USB root cached by EnsureModelAsync (async KnownFolders probe).
