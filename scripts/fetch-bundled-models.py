@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Fetch the one bundled model (Nyx fork): whisper-base-cpu-fp32.
+"""Fetch the bundled models (Nyx fork): Whisper base + LFM2.5-1.2B brain.
 
-Upstream ships no model in the MSIX; this fork bundles Whisper base (CPU)
-so dictation works with no download. The weights are not committed to git:
-this script downloads the catalogue entry's files from its pinned release
-URL into uwp/models/whisper-base-cpu-fp32/ (gitignored) and verifies every
-file against the SHA-256 pinned in uwp/models/manifest.json. Files already
-present with a matching hash are kept, so re-runs are cheap.
+Upstream ships no model in the MSIX; this fork bundles whisper-base-cpu-fp32
+(dictation) and lfm25-1.2b-instruct (Nyx's brain) so neither needs a
+download. The weights are not committed to git: this script downloads each
+catalogue entry's files from its pinned URL into uwp/models/<name>/
+(gitignored) and verifies every file against the SHA-256 pinned in
+uwp/models/manifest.json. Files already present with a matching hash are
+kept, so re-runs are cheap.
 """
 
 import hashlib
@@ -18,8 +19,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL = "whisper-base-cpu-fp32"
-DEST = ROOT / "uwp" / "models" / MODEL
+MODELS = ["whisper-base-cpu-fp32", "lfm25-1.2b-instruct"]
 
 
 def sha256(path: Path) -> str:
@@ -30,19 +30,19 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def main() -> int:
-    manifest = json.loads((ROOT / "uwp" / "models" / "manifest.json").read_text())
-    entry = next((m for m in manifest["models"] if m["name"] == MODEL), None)
+def fetch(manifest: dict, model: str) -> int:
+    entry = next((m for m in manifest["models"] if m["name"] == model), None)
     if entry is None:
-        print(f"{MODEL} not in catalogue", file=sys.stderr)
+        print(f"{model} not in catalogue", file=sys.stderr)
         return 1
-    DEST.mkdir(parents=True, exist_ok=True)
+    dest = ROOT / "uwp" / "models" / model
+    dest.mkdir(parents=True, exist_ok=True)
     for spec in entry["files"]:
-        target = DEST / spec["filename"]
+        target = dest / spec["filename"]
         if target.exists() and sha256(target) == spec["sha256"]:
             print(f"ok (cached) {spec['filename']}")
             continue
-        url = f"{entry['hf_base_url']}/{spec['remote']}"
+        url = f"{entry['hf_base_url']}/{spec.get('remote', spec['filename'])}"
         print(f"downloading {url}")
         tmp = target.with_suffix(target.suffix + ".part")
         with urllib.request.urlopen(url) as response, tmp.open("wb") as out:
@@ -54,6 +54,14 @@ def main() -> int:
             return 1
         tmp.replace(target)
         print(f"ok {spec['filename']} ({target.stat().st_size} bytes)")
+    return 0
+
+
+def main() -> int:
+    manifest = json.loads((ROOT / "uwp" / "models" / "manifest.json").read_text())
+    for model in MODELS:
+        if fetch(manifest, model) != 0:
+            return 1
     return 0
 
 

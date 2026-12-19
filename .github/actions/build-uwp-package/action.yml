@@ -149,12 +149,12 @@ runs:
       shell: pwsh
       run: '& $env:CCACHE_EXE --zero-stats'
 
-    # Nyx fork: Whisper base (CPU) is bundled in the MSIX so dictation needs
-    # no download. Fetched from the pinned models-v1 release, SHA-256
-    # checked against the catalogue; never committed to git.
-    - name: Fetch bundled Whisper base model
+    # Nyx fork: Whisper base (CPU) and the LFM2.5-1.2B brain are bundled in
+    # the MSIX so neither needs a download. Fetched from their pinned URLs,
+    # SHA-256 checked against the catalogue; never committed to git.
+    - name: Fetch bundled models (Whisper base + LFM2.5-1.2B brain)
       shell: bash
-      run: python scripts/fetch-bundled-whisper.py
+      run: python scripts/fetch-bundled-models.py
 
     - name: Build UWP package
       # Store identity secrets, when present, come from the calling step env

@@ -139,8 +139,8 @@ std::string resolve_model_path(const std::string& filename) {
     if (!primary_w_for_check.empty() && dir_is_valid_model(primary_w_for_check))
         return primary; // model found in LocalFolder (ORT or GGUF)
 
-    // Nyx fork: Whisper base ships in the package (uwp/models/
-    // whisper-base-cpu-fp32, fetched at build time), so a model that is not
+    // Nyx fork: Whisper base and the LFM2.5-1.2B brain ship in the package
+    // (uwp/models/<name>, fetched at build time), so a model that is not
     // in LocalState may still be bundled under InstalledPath\models\<name>.
     // IsModelProvisioned already checks that directory; resolve to it here
     // so the loader reads the bundled copy instead of downloading. A

@@ -294,13 +294,14 @@
     </None>
   </ItemGroup>
 
-  <!-- Nyx fork exception to upstream's no-bundled-model rule: Whisper base
-       (CPU) ships in the MSIX so dictation works with no download. The files
-       are not in git; scripts/fetch-bundled-whisper.py downloads them from
-       the pinned models-v1 release (SHA-256 checked against the catalogue)
-       into models\whisper-base-cpu-fp32\ before packaging. Every other
-       model still downloads on first launch from the catalogue
-       (models/manifest.json) or accepts USB/Device-Portal provisioning. -->
+  <!-- Nyx fork exceptions to upstream's no-bundled-model rule: Whisper base
+       (CPU, dictation) and LFM2.5-1.2B Instruct (Nyx's brain) ship in the
+       MSIX so neither needs a download. The files are not in git;
+       scripts/fetch-bundled-models.py downloads them from their pinned URLs
+       (SHA-256 checked against the catalogue) into models\<name>\ before
+       packaging. Every other model still downloads on first launch from the
+       catalogue (models/manifest.json) or accepts USB/Device-Portal
+       provisioning. -->
   <ItemGroup>
     <None Include="models\whisper-base-cpu-fp32\LICENSE">
       <DeploymentContent>true</DeploymentContent>
@@ -333,6 +334,16 @@
     <None Include="models\whisper-base-cpu-fp32\decoder.onnx">
       <DeploymentContent>true</DeploymentContent>
       <TargetPath>models\whisper-base-cpu-fp32\decoder.onnx</TargetPath>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="models\lfm25-1.2b-instruct\LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>models\lfm25-1.2b-instruct\LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf</TargetPath>
+    </None>
+    <None Include="models\lfm25-1.2b-instruct\LICENSE">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>models\lfm25-1.2b-instruct\LICENSE</TargetPath>
     </None>
   </ItemGroup>
 

@@ -170,8 +170,9 @@ def add_shipping_components(document, files, root):
 
 # No model ships in the package: every model downloads on the user's choice.
 # A weight file, or anything under models/ besides the catalogue, fails the
-# inventory instead of shipping. Nyx fork exception: whisper-base-cpu-fp32
-# is bundled so dictation needs no download.
+# inventory instead of shipping. Nyx fork exceptions: whisper-base-cpu-fp32
+# (dictation) and lfm25-1.2b-instruct (Nyx's brain) are bundled so neither
+# needs a download.
 MODEL_WEIGHT_SUFFIXES = {".gguf", ".onnx", ".safetensors", ".pt", ".pth", ".ckpt", ".bin"}
 
 
@@ -179,7 +180,8 @@ def packaged_model_files(names):
     found = []
     for name in names:
         lower = name.casefold()
-        if lower.startswith("models/whisper-base-cpu-fp32/"):
+        if lower.startswith(("models/whisper-base-cpu-fp32/",
+                             "models/lfm25-1.2b-instruct/")):
             continue
         suffixes = PurePosixPath(lower).suffixes
         if (
