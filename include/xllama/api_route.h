@@ -37,6 +37,12 @@ enum class ApiRoute {
     AnimationsUpload, // POST /api/animations?name=<file>: raw .vrma/.glb body
     AnimationsDelete, // DELETE /api/animations?name=<file>: local clips only
     AnimationsFile,   // GET /api/animations/file?name=<file>: raw local bytes
+    NyxStatus,        // GET /api/nyx/status: hot-update state (nyx_hot_update.h)
+    NyxReload,        // POST /api/nyx/reload: touch nyx-reload.txt
+    NyxPersona,       // GET /api/nyx/persona: stored persona text, or empty
+    NyxPersonaPut,    // PUT /api/nyx/persona: replace it, then touch reload
+    NyxUpdate,        // GET /api/nyx/update: stored update notice, or 404
+    NyxUpdatePut,     // PUT /api/nyx/update: store a notice, then touch reload
 };
 
 struct ApiRouteEntry {
@@ -74,6 +80,12 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"POST", "/api/animations", ApiRoute::AnimationsUpload},
     {"DELETE", "/api/animations", ApiRoute::AnimationsDelete},
     {"GET", "/api/animations/file", ApiRoute::AnimationsFile},
+    {"GET", "/api/nyx/status", ApiRoute::NyxStatus},
+    {"POST", "/api/nyx/reload", ApiRoute::NyxReload},
+    {"GET", "/api/nyx/persona", ApiRoute::NyxPersona},
+    {"PUT", "/api/nyx/persona", ApiRoute::NyxPersonaPut},
+    {"GET", "/api/nyx/update", ApiRoute::NyxUpdate},
+    {"PUT", "/api/nyx/update", ApiRoute::NyxUpdatePut},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

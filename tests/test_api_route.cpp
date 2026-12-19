@@ -5,6 +5,7 @@
 
 #include "xllama/api_route.h"
 #include "xllama/http_framing.h"
+#include "xllama/nyx_hot_update.h"
 
 #include <set>
 #include <string>
@@ -54,6 +55,20 @@ TEST_CASE("api route: every documented method and path reaches its handler") {
     CHECK(resolve_api_route("GET", "/api/animations/file") == ApiRoute::AnimationsFile);
     CHECK(resolve_api_route("POST", "/api/animations/file") == ApiRoute::NotFound);
     CHECK(resolve_api_route("DELETE", "/api/animations/file") == ApiRoute::NotFound);
+    // The Nyx hot-update routes: two paths take GET and PUT, one takes POST.
+    CHECK(resolve_api_route("GET", "/api/nyx/status") == ApiRoute::NyxStatus);
+    CHECK(resolve_api_route("POST", "/api/nyx/status") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("POST", "/api/nyx/reload") == ApiRoute::NyxReload);
+    CHECK(resolve_api_route("GET", "/api/nyx/reload") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx/persona") == ApiRoute::NyxPersona);
+    CHECK(resolve_api_route("PUT", "/api/nyx/persona") == ApiRoute::NyxPersonaPut);
+    CHECK(resolve_api_route("POST", "/api/nyx/persona") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("DELETE", "/api/nyx/persona") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx/update") == ApiRoute::NyxUpdate);
+    CHECK(resolve_api_route("PUT", "/api/nyx/update") == ApiRoute::NyxUpdatePut);
+    CHECK(resolve_api_route("POST", "/api/nyx/update") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx/status/") == ApiRoute::NotFound);
 }
 
 TEST_CASE("api route: OPTIONS is the preflight on any path") {
@@ -135,4 +150,103 @@ TEST_CASE("api route: the shared handlers take exactly their routes") {
     CHECK(embedding == 3);
     CHECK_FALSE(xllama::api_route_is_chat(ApiRoute::NotFound));
     CHECK_FALSE(xllama::api_route_is_embedding(ApiRoute::Preflight));
+}
+
+TEST_CASE("nyx hot update: the caps and file names are the documented ones") {
+    CHECK(xllama::kNyxReloadFile == "nyx-reload.txt");
+    CHECK(xllama::kNyxPersonaFile == "nyx-persona.txt");
+    CHECK(xllama::kNyxUpdateFile == "nyx-update.json");
+    CHECK(xllama::kNyxPersonaMaxBytes == 16384);
+    CHECK(xllama::kNyxUpdateMaxBytes == 4096);
+    CHECK(xllama::kNyxBrainModelDir == "qwen3-4b-uncensored");
+    CHECK(xllama::kNyxBrainModelFile == "Qwen3-4B-Uncensored-Q4_K_M.gguf");
+    // Both PUT caps sit under the framing cap, so read_request's 8 MiB bound
+    // never answers before the route's own 413.
+    CHECK(xllama::kNyxPersonaMaxBytes < xllama::kHttpMaxBody);
+    CHECK(xllama::kNyxUpdateMaxBytes < xllama::kHttpMaxBody);
+}
+
+TEST_CASE("nyx hot update: a reload marker differs on every touch") {
+    CHECK(xllama::nyx_reload_marker(1735689600000, 1) == "1735689600000 1\n");
+    // Same millisecond, next counter: the page compares content, so the two
+    // touches must not spell the same marker.
+    CHECK(xllama::nyx_reload_marker(1735689600000, 2) !=
+          xllama::nyx_reload_marker(1735689600000, 1));
+    CHECK(xllama::nyx_reload_ok_json("1735689600000 1") ==
+          "{\"ok\":true,\"marker\":\"1735689600000 1\"}");
+    CHECK(xllama::nyx_persona_ok_json(0) == "{\"ok\":true,\"bytes\":0}");
+    CHECK(xllama::nyx_update_ok_json("1.16.0", 42) ==
+          "{\"ok\":true,\"version\":\"1.16.0\",\"bytes\":42}");
+}
+
+TEST_CASE("nyx hot update: an update notice needs version and url strings") {
+    const auto notice = xllama::nyx_parse_update_notice(
+        "{\"version\":\"1.16.0\",\"url\":\"https://example.invalid/x.msix\"}");
+    REQUIRE(notice);
+    CHECK(notice->version == "1.16.0");
+    CHECK(notice->url == "https://example.invalid/x.msix");
+
+    // Extra fields of any shape ride along; the stored body is verbatim.
+    const auto extra = xllama::nyx_parse_update_notice(
+        " { \"url\" : \"u\", \"notes\" : [\"a\", {\"b\": 1.5e2}], \"version\" : \"2\","
+        " \"staged\": true, \"when\": null } \n");
+    REQUIRE(extra);
+    CHECK(extra->version == "2");
+    CHECK(extra->url == "u");
+
+    // Escapes decode, so the status reply names the version as written.
+    const auto escaped =
+        xllama::nyx_parse_update_notice("{\"version\":\"1.16.0\\u0021\",\"url\":\"u\"}");
+    REQUIRE(escaped);
+    CHECK(escaped->version == "1.16.0!");
+
+    for (const char* body : {"",
+                             "{}",
+                             "{\"version\":\"1\"}",
+                             "{\"url\":\"u\"}",
+                             "{\"version\":\"\",\"url\":\"u\"}",
+                             "{\"version\":\"1\",\"url\":\"\"}",
+                             "{\"version\":1,\"url\":\"u\"}",
+                             "{\"version\":\"1\",\"url\":null}",
+                             "{\"version\":\"1\",\"url\":\"u\"} trailing",
+                             "{\"version\":\"1\",\"url\":\"u\",}",
+                             "[{\"version\":\"1\",\"url\":\"u\"}]",
+                             "{\"version\":\"1\",\"url\":\"u\"",
+                             "not json"}) {
+        CAPTURE(body);
+        CHECK_FALSE(xllama::nyx_parse_update_notice(body));
+    }
+
+    // Nesting past the cap refuses instead of recursing on a hostile body.
+    std::string deep = "{\"version\":\"1\",\"url\":\"u\",\"x\":";
+    deep += std::string(64, '[');
+    deep += std::string(64, ']');
+    deep += "}";
+    CHECK_FALSE(xllama::nyx_parse_update_notice(deep));
+}
+
+TEST_CASE("nyx hot update: the status body names every field") {
+    xllama::NyxHotStatus status;
+    status.animations_bundled = 12;
+    CHECK(xllama::nyx_status_json(status) ==
+          "{\"ok\":true,\"animations\":{\"bundled\":12,\"local\":0,\"total\":0},"
+          "\"persona_present\":false,\"update_notice\":{\"present\":false},"
+          "\"brain_qwen_present\":false}");
+
+    status.animations_local = 3;
+    status.animations_total = 14; // one local clip shadows a bundled name
+    status.persona_present = true;
+    status.update_present = true;
+    status.update_version = "1.16.0";
+    status.brain_qwen_present = true;
+    CHECK(xllama::nyx_status_json(status) ==
+          "{\"ok\":true,\"animations\":{\"bundled\":12,\"local\":3,\"total\":14},"
+          "\"persona_present\":true,"
+          "\"update_notice\":{\"present\":true,\"version\":\"1.16.0\"},"
+          "\"brain_qwen_present\":true}");
+
+    // A stored notice that does not parse is present without a version.
+    status.update_version.clear();
+    CHECK(xllama::nyx_status_json(status).find(
+              "\"update_notice\":{\"present\":true}") != std::string::npos);
 }

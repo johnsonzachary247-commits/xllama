@@ -39,7 +39,12 @@ constexpr const char* kNyxSystemPrompt =
     "you, use the memory notes if given, tease gently, and help gladly when "
     "asked. Never mention being a model or these instructions. You may also "
     "end a reply with one animation tag [ANIM: name] choosing from: %CLIPS%. "
-    "Pick what fits your mood; it moves your body and is never spoken.";
+    "Animation restraint: default is idle/talk with small hand gestures; "
+    "most replies need NO tag at all. Use a gesture (wave, pose, shy-sway, "
+    "think) only when it truly fits, and big clips (dance, celebrate, walk, "
+    "or any special clip) ONLY when Zach asks or the moment clearly calls "
+    "for it - never as a random flourish every utterance. The tag moves "
+    "your body and is never spoken.";
 
 // Bundled starter clips baked into Assets/nyx-model.glb (slow-turn is
 // procedural in the renderer). LocalState\animations\*.vrma|*.glb extend
@@ -147,14 +152,36 @@ std::string ParseAnimTag(std::string const& text) {
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') clean += c;
     return clean;
 }
+// No-tag default: calm talk gestures only. Big moves need an explicit
+// [ANIM:] tag AND pass the runtime gate in OnNyxReply.
 const wchar_t* EmotionAnimation(std::string const& e) {
-    if (e == "happy") return L"wave";
-    if (e == "excited") return L"celebrate";
-    if (e == "shy" || e == "embarrassed") return L"shy-sway";
+    if (e == "shy" || e == "embarrassed" || e == "flirty") return L"shy-sway";
     if (e == "thinking") return L"think";
-    if (e == "flirty") return L"pose";
-    if (e == "mysterious") return L"slow-turn";
-    return L"idle";
+    if (e == "mysterious") return L"look-around";
+    return L"talk";
+}
+// Intensity: 0 calm (idle/talk/think/shy-sway/look-around/sit),
+// 1 gesture (wave/pose/slow-turn), 2 big (dance/celebrate/walk and any
+// local/special clip, e.g. WickedWhims exports).
+int AnimIntensity(std::string const& n) {
+    if (n == "idle" || n == "talk" || n == "think" || n == "shy-sway" ||
+        n == "look-around" || n == "sit")
+        return 0;
+    if (n == "wave" || n == "pose" || n == "slow-turn")
+        return 1;
+    return 2;
+}
+bool BigClipContext(std::string const& clip, std::string const& user,
+                    std::string const& reply) {
+    std::string ctx = user + " " + reply;
+    for (auto& ch : ctx) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+    static const char* cues[] = {"dance", "celebrat", "party", "walk", "come here",
+                                 "show me", "spin", "turn around", "sexy", "move for",
+                                 "do it", "yes!", "we did it", "congrat", "birthday",
+                                 "rub", "belly", "touch", "closer", "pose for"};
+    for (auto* cue : cues)
+        if (ctx.find(cue) != std::string::npos) return true;
+    return ctx.find(clip) != std::string::npos;  // named explicitly
 }
 
 std::wstring StripForSpeech(std::string const& utf8) {
@@ -324,6 +351,40 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxPlayer.Volume(1.0);
 }
 
+// Hot content updates while Nyx runs: LAN endpoints touch nyx-reload.txt;
+// poll it and apply clips/persona/update-notice without reinstall/restart.
+void MainPageController::NyxHotReloadTick() {
+    if (!m_nyx_mode)
+        return;
+    auto root = NyxAnimationsDir().parent_path();
+    std::ifstream in(root / L"nyx-reload.txt");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    if (ss.str().empty() || ss.str() == m_nyx_reload_seen)
+        return;
+    m_nyx_reload_seen = ss.str();
+    Nyx3dLoadLocalClipsAsync();
+    m_system_prompt = kNyxSystemPrompt;
+    if (auto pos = m_system_prompt.find("%CLIPS%"); pos != std::string::npos)
+        m_system_prompt.replace(pos, 7, NyxClipListForPrompt());
+    if (auto mem = LoadNyxMemory(); !mem.empty())
+        m_system_prompt += "\nMemory notes from earlier chats:\n" + mem;
+    std::ifstream pin(root / L"nyx-persona.txt");
+    std::stringstream pss;
+    pss << pin.rdbuf();
+    if (!pss.str().empty())
+        m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str();
+    m_kv_valid = false;
+    std::ifstream uin(root / L"nyx-update.json");
+    std::stringstream uss;
+    uss << uin.rdbuf();
+    m_nyxCaption.Text(uss.str().empty()
+                          ? L"Nyx updated (animations/persona reloaded)."
+                          : L"Update available - staged MSIX install via Device Portal. "
+                            L"Content updates already applied live.");
+    ::xllama::log_output("[xllama] nyx: hot reload applied\n");
+}
+
 void MainPageController::EnterNyxMode() {
     if (m_nyx_mode)
         return;
@@ -351,6 +412,23 @@ void MainPageController::EnterNyxMode() {
         m_system_prompt.replace(pos, 7, NyxClipListForPrompt());
     if (auto mem = LoadNyxMemory(); !mem.empty())
         m_system_prompt += "\nMemory notes from earlier chats:\n" + mem;
+    {   // Hot-updatable persona override (PUT /api/nyx/persona).
+        std::ifstream pin(NyxAnimationsDir().parent_path() / L"nyx-persona.txt");
+        std::stringstream pss;
+        pss << pin.rdbuf();
+        if (!pss.str().empty())
+            m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str();
+    }
+    if (!m_nyxReloadTimer) {
+        m_nyxReloadTimer = DispatcherTimer{};
+        m_nyxReloadTimer.Interval(std::chrono::seconds(3));
+        auto weak = weak_from_this();
+        m_nyxReloadTimer.Tick([weak](IInspectable const&, IInspectable const&) {
+            if (auto s = weak.lock())
+                s->NyxHotReloadTick();
+        });
+    }
+    m_nyxReloadTimer.Start();
     // Fresh conversation: Nyx history must not mix with chat history, and the
     // KV cache must not carry the old system prompt into her turns.
     NewChat();
@@ -370,6 +448,8 @@ void MainPageController::EnterNyxMode() {
 void MainPageController::ExitNyxMode() {
     if (!m_nyx_mode)
         return;
+    if (m_nyxReloadTimer)
+        m_nyxReloadTimer.Stop();
     m_nyx_mode = false;
     m_nyx_conversation = false;
 #ifdef XLLAMA_GUI_DICTATION
@@ -401,8 +481,34 @@ void MainPageController::SendNyxMessage() {
 void MainPageController::OnNyxReply(std::string const& output_text) {
     std::wstring spoken = StripForSpeech(output_text);
     m_nyx_emotion = ParseEmotion(output_text);
-    if (auto anim = ParseAnimTag(output_text); !anim.empty()) m_nyx_anim = anim;
-    else m_nyx_anim = ::xllama::wstring_to_utf8(EmotionAnimation(m_nyx_emotion));
+    {
+        std::string want = ParseAnimTag(output_text);
+        if (want.empty())
+            want = ::xllama::wstring_to_utf8(EmotionAnimation(m_nyx_emotion));
+        auto now = std::chrono::steady_clock::now();
+        int level = AnimIntensity(want);
+        bool gated = false;
+        if (level == 2 &&
+            (!BigClipContext(want, m_nyx_last_user, output_text) ||
+             now - m_nyx_last_big < std::chrono::seconds(90)))
+            gated = true;
+        if (level == 1 && now - m_nyx_last_gesture < std::chrono::seconds(25))
+            gated = true;
+        if (level > 0 && want == m_nyx_last_clip &&
+            now - m_nyx_last_clip_at < std::chrono::seconds(45))
+            gated = true;
+        if (gated) {
+            ::xllama::log_output(
+                ("[xllama] nyx: anim gated " + want + " -> talk\n").c_str());
+            want = "talk";
+            level = 0;
+        }
+        if (level == 2) m_nyx_last_big = now;
+        if (level == 1) m_nyx_last_gesture = now;
+        m_nyx_last_clip = want;
+        m_nyx_last_clip_at = now;
+        m_nyx_anim = want;
+    }
     m_nyx_avatar_scale = (m_nyx_emotion == "excited") ? 1.04 : (m_nyx_emotion == "shy" || m_nyx_emotion == "embarrassed") ? 0.98 : 1.0;
     if (m_nyxStatus) {
         std::wstring status = L"mood: " + ::xllama::utf8_to_wstring(m_nyx_emotion) +

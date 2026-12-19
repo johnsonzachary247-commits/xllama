@@ -110,12 +110,19 @@
     next.play();
     current = next;
     currentName = name;
+    next.timeScale = (speaking && (name === 'dance' || name === 'celebrate' ||
+                                   name === 'walk')) ? 0.35 : 1;
     dbg('anim:' + name);
   }
 
   window.nyxAnim = function (name) { play(String(name || 'idle')); };
+  var BIG = { dance:1, celebrate:1, walk:1 };
   window.nyxSpeak = function (on) {
     speaking = !!on && on !== '0';
+    // Speech is never blocked by animation: mouth/face is an additive
+    // morph layer over whatever body clip plays. A big clip ducks
+    // (slows to 35%) while she talks instead of fighting the voice.
+    if (current) current.timeScale = (speaking && BIG[currentName]) ? 0.35 : 1;
     if (speaking && actions['talk'] && currentName === 'idle') play('talk');
   };
   window.nyxEmotion = function (name) {
@@ -462,6 +469,8 @@
 
     // Mouth amplitude while speaking (pseudo-viseme, not lip-sync).
     speakPhase += dt * (speaking ? 11 : 0);
+    // Additive face layer: applied after mixer.update every frame, so
+    // blink/mouth/expression ride over any body clip incl. big ones.
     var mouth = speaking
       ? Math.max(0, Math.sin(speakPhase) * 0.6 + Math.sin(speakPhase * 2.7) * 0.4) * 0.85
       : 0;

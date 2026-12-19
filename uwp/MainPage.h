@@ -358,6 +358,9 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
     bool m_nyx3d_ready{false};
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};
+    winrt::Windows::UI::Xaml::DispatcherTimer m_nyxReloadTimer{nullptr};
+    std::string m_nyx_reload_seen;
+    void NyxHotReloadTick(); // poll nyx-reload.txt: clips/persona/update notice
     int m_nyxMouthPhase{0};
     winrt::Windows::Media::Playback::MediaPlayer m_nyxPlayer{nullptr};
     bool m_nyx_mode{false};
@@ -368,6 +371,11 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     std::string m_nyx_last_user;
     std::string m_nyx_emotion{"relaxed"};
     std::string m_nyx_anim{"idle"};
+    // Animation-director restraint: cooldowns for gesture/big clips.
+    std::chrono::steady_clock::time_point m_nyx_last_gesture{};
+    std::chrono::steady_clock::time_point m_nyx_last_big{};
+    std::string m_nyx_last_clip;
+    std::chrono::steady_clock::time_point m_nyx_last_clip_at{};
     double m_nyx_avatar_scale{1.0};
     winrt::Windows::UI::Xaml::Controls::TextBlock m_nyxStatus{nullptr};
     std::string m_saved_system_prompt;

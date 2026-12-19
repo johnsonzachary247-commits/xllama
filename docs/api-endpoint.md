@@ -273,6 +273,12 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `POST`    | `/api/animations`          | Upload one local Nyx clip: `?name=<file.vrma\|file.glb>` with the raw file bytes as the body, at most 32 MiB ([Nyx animations](#nyx-animations-apianimations)).                                         |
 | `DELETE`  | `/api/animations`          | Remove one local Nyx clip, `?name=<file>`; a bundled clip cannot be deleted ([Nyx animations](#nyx-animations-apianimations)).                                                                            |
 | `GET`     | `/api/animations/file`     | One local Nyx clip's raw bytes, `?name=<file>`, as `application/octet-stream` ([Nyx animations](#nyx-animations-apianimations)).                                                                          |
+| `GET`     | `/api/nyx/status`          | Nyx hot-update state: animation counts, persona and update-notice presence, brain download ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                               |
+| `POST`    | `/api/nyx/reload`          | Touch `nyx-reload.txt` so the running Nyx reloads clips, persona and notice ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                              |
+| `GET`     | `/api/nyx/persona`         | Stored Nyx persona notes as `text/plain`, empty when none are stored ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                     |
+| `PUT`     | `/api/nyx/persona`         | Replace the Nyx persona notes (raw text, at most 16384 bytes), then touch reload ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                         |
+| `GET`     | `/api/nyx/update`          | Stored Nyx update notice verbatim, or `404` when none is stored ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                          |
+| `PUT`     | `/api/nyx/update`          | Store a Nyx update notice (`version`/`url` JSON, at most 4096 bytes), then touch reload; installs nothing ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                |
 | `POST`    | `/v1/chat/completions`     | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                                         |
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
@@ -1562,7 +1568,10 @@ created if it does not exist yet.
 bytes (no multipart, no JSON), at most **32 MiB** — a larger body is `413`,
 where every other route keeps the 8 MiB framing cap. The upload replaces a
 file of the same name atomically, and an empty body is `400`. Success is
-`200 {"ok":true,"name":"backflip","file":"backflip.vrma","bytes":1234}`.
+`200 {"ok":true,"name":"backflip","file":"backflip.vrma","bytes":1234}`. A
+successful upload or delete also touches `nyx-reload.txt`
+([Nyx hot updates](#nyx-hot-updates-apinyx)), so a running Nyx reloads its
+clips on the next poll instead of at the next entry into Nyx mode.
 
 `DELETE /api/animations?name=<file>` removes one local file and answers the
 same body, with `bytes` the size the removed file had. Naming a bundled clip
@@ -1602,6 +1611,102 @@ curl -s 'http://192.168.1.50:11434/api/animations/file?name=backflip.vrma' \
 
 # Remove a local clip. A bundled name (name=wave) is refused with 400.
 curl -s -X DELETE 'http://192.168.1.50:11434/api/animations?name=backflip.vrma'
+```
+
+### Nyx hot updates (`/api/nyx/*`)
+
+Nyx content — clips, persona notes, an update notice — changes over the LAN
+while Nyx runs: no new package, no restart, no re-entering Nyx mode. The
+mechanism is one file: the Nyx page polls `LocalState\nyx-reload.txt` and,
+when its content changes, reloads the local clips, rebuilds the persona
+notes in its prompt and re-reads the update notice. Every mutating route
+here (and a successful animation upload or delete) rewrites that file last,
+atomically, with `"<unix-ms> <counter>"` content that differs on every
+touch. The shapes and caps are `include/xllama/nyx_hot_update.h`. Like the
+animation routes, these are not discovery: with `api-token.txt` set they
+need the token, a foreign browser `Origin` is refused first, and they take
+no compute permit, so they answer while a chat turn is running.
+
+`GET /api/nyx/status` is the state in one reply. It creates nothing.
+`animations.total` is the catalog size, so a local clip shadowing a bundled
+name counts once and the total can be less than `bundled + local`.
+`persona_present` and `update_notice.present` mean a non-empty stored file;
+`version` appears only when the stored notice parses. `brain_qwen_present`
+means the Qwen3-4B brain GGUF is downloaded at
+`LocalState\models\qwen3-4b-uncensored\Qwen3-4B-Uncensored-Q4_K_M.gguf`.
+
+```json
+{"ok":true,"animations":{"bundled":12,"local":3,"total":14},"persona_present":true,"update_notice":{"present":true,"version":"1.16.0"},"brain_qwen_present":false}
+```
+
+`POST /api/nyx/reload` touches the reload file and nothing else, for a
+change made some other way (a clip copied in by hand). Any body is ignored.
+Success is `200 {"ok":true,"marker":"<unix-ms> <counter>"}`.
+
+`GET /api/nyx/persona` returns the stored persona notes
+(`LocalState\nyx-persona.txt`) verbatim as `text/plain; charset=utf-8`; no
+file is an empty `200`, the same "no persona" the page sees.
+`PUT /api/nyx/persona` replaces them with the raw request body — no JSON,
+no multipart — at most **16384 bytes**; a larger body is `413`, an empty
+body clears the notes, and success (`200 {"ok":true,"bytes":123}`) touches
+the reload file. A stored file past the cap (placed some other way) makes
+the GET `413` rather than an unbounded reply.
+
+`PUT /api/nyx/update` stores an update notice in
+`LocalState\nyx-update.json`: at most **4096 bytes** of JSON, one object
+holding non-empty string `version` and `url` fields, or `400`. Extra fields
+ride along; the body is stored verbatim, `GET /api/nyx/update` returns it
+verbatim as `application/json`, and no stored notice (or an empty file) is
+`404`. Success is `200 {"ok":true,"version":"1.16.0","bytes":123}` and
+touches the reload file, so the running Nyx shows the notice on its next
+poll.
+
+If a mutation lands but the reload touch fails, the reply is `500` saying
+so and naming the retry: the stored change stands, and
+`POST /api/nyx/reload` re-signals it.
+
+The exact limits of "hot", so nobody builds on more than this:
+
+- **App code does not self-update.** The notice is a notice only. A Dev
+  Mode Game package cannot install its own successor from inside the app,
+  so a new MSIX still goes in staged through Device Portal, as before; the
+  notice just tells the operator (and Nyx's caption) that one is waiting.
+- **Models update hot through the catalogue.** `POST /api/pull` with
+  `{"model":"qwen3-4b-uncensored"}` downloads the brain into LocalState
+  with no reinstall; `brain_qwen_present` in the status then flips to
+  `true`, and Nyx selects that brain the next time Nyx mode is entered.
+  Pulls stay catalogue-only — there is no arbitrary-URL model fetch here.
+- **Clips, persona and the notice are the live set.** They apply on the
+  page's next reload poll. Anything compiled into the package — renderer
+  code, the bundled clips, the base prompt — still needs a new package.
+
+From a PC on the same LAN, with the console at `192.168.1.50` on the default
+port (add `-H "Authorization: Bearer <token>"` to each call when a token is
+set):
+
+```bash
+# Where Nyx content stands: counts, persona, notice, brain.
+curl -s http://192.168.1.50:11434/api/nyx/status
+
+# Replace the persona notes (raw text, at most 16384 bytes), then read
+# them back. An empty body (--data-binary @/dev/null) clears them.
+curl -s -X PUT --data-binary @persona.txt \
+  http://192.168.1.50:11434/api/nyx/persona
+curl -s http://192.168.1.50:11434/api/nyx/persona
+
+# Post an update notice (at most 4096 bytes), then read it back.
+curl -s -X PUT -H 'Content-Type: application/json' \
+  -d '{"version":"1.16.0","url":"https://example.invalid/xllama.msix"}' \
+  http://192.168.1.50:11434/api/nyx/update
+curl -s http://192.168.1.50:11434/api/nyx/update
+
+# Re-signal a change made some other way.
+curl -s -X POST http://192.168.1.50:11434/api/nyx/reload
+
+# Download the Nyx brain hot through the catalogue, no reinstall.
+curl -N http://192.168.1.50:11434/api/pull \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-4b-uncensored"}'
 ```
 
 ## Concurrency
