@@ -417,9 +417,13 @@ void MainPageController::StopDictation() {
         }
         mic.reset();
         const ::xllama::DictationOutcome outcome = RunDictation(pcm, model, language);
-        // The permit is released once the UI has the result, as an image's is.
+        // Release before the UI callback: in Nyx mode FinishDictation sends
+        // the transcript straight into StartInference, which must acquire
+        // this same single compute slot. Holding the permit through the
+        // callback made every spoken turn fail as "Busy right now".
+        permit.reset();
         dispatcher.RunAsync(CoreDispatcherPriority::Normal,
-                            [self, permit, outcome]() { self->FinishDictation(outcome); });
+                            [self, outcome]() { self->FinishDictation(outcome); });
     }).detach();
 }
 
