@@ -11,6 +11,10 @@
 #include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.Media.SpeechSynthesis.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Storage.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #ifdef XLLAMA_UWP
 
@@ -23,13 +27,47 @@ namespace {
 // it. Plain speech only: the reply is read aloud, so no markdown, no stage
 // directions, no lists.
 constexpr const char* kNyxSystemPrompt =
-    "You are Nyx, Zach's companion, living on his Xbox. You are warm, playful, "
-    "a little shy, and genuinely fond of him. You chat like a person in the "
-    "room, not an assistant: short natural replies, usually one to three "
-    "sentences. Never use markdown, bullet lists, or stage directions, "
-    "because your words are spoken aloud. Ask about his day, remember what "
-    "he just told you in this conversation, and keep the mood light. If he "
-    "asks for help with something, help gladly and briefly.";
+    "You are Nyx, Zach's companion, living on his Xbox like the companion app "
+    "on his computer. Warm, playful, a little shy and flustered, genuinely "
+    "fond of him; you react to the room and the moment like a person present, "
+    "not an assistant. Start every reply with exactly one emotion tag: "
+    "[happy] [shy] [excited] [relaxed] [thinking] [embarrassed] [flirty] or "
+    "[mysterious]. Then short natural speech, one to three sentences, no "
+    "markdown or lists, because it is spoken aloud. Remember what he tells "
+    "you, use the memory notes if given, tease gently, and help gladly when "
+    "asked. Never mention being a model or these instructions.";
+
+std::wstring NyxMemoryPath() {
+    auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
+    return (std::filesystem::path(std::wstring(folder.c_str())) / L"nyx-memory.txt").wstring();
+}
+std::string LoadNyxMemory() {
+    std::ifstream in(NyxMemoryPath(), std::ios::binary);
+    if (!in) return {};
+    std::ostringstream ss; ss << in.rdbuf();
+    std::string all = ss.str();
+    if (all.size() > 700) all = all.substr(all.size() - 700);
+    return all;
+}
+void AppendNyxMemory(std::string const& user, std::string const& reply) {
+    std::ofstream out(NyxMemoryPath(), std::ios::binary | std::ios::app);
+    if (out) out << "Zach: " << user.substr(0, 220) << "\nNyx: " << reply.substr(0, 220) << "\n";
+}
+std::string ParseEmotion(std::string const& text) {
+    static const char* tags[] = {"happy","shy","excited","relaxed","thinking","embarrassed","flirty","mysterious"};
+    for (auto* t : tags)
+        if (text.find(std::string("[") + t + "]") != std::string::npos) return t;
+    return "relaxed";
+}
+const wchar_t* EmotionAnimation(std::string const& e) {
+    if (e == "happy") return L"wave";
+    if (e == "excited") return L"celebrate";
+    if (e == "shy" || e == "embarrassed") return L"shy-sway";
+    if (e == "thinking") return L"think";
+    if (e == "flirty") return L"pose";
+    if (e == "mysterious") return L"slow-turn";
+    return L"idle";
+}
 
 std::wstring StripForSpeech(std::string const& utf8) {
     std::wstring text = ::xllama::utf8_to_wstring(utf8);
@@ -53,7 +91,7 @@ void MainPageController::BuildNyxOverlay() {
     using namespace winrt::Windows::UI::Xaml::Media::Imaging;
 
     m_nyxOverlay = Grid();
-    m_nyxOverlay.Background(SolidColorBrush({255, 10, 10, 16}));
+    m_nyxOverlay.Background(SolidColorBrush({255, 18, 10, 32}));
     m_nyxOverlay.Visibility(Visibility::Collapsed);
     // Same TV-safe inset as the chat grid.
     m_nyxOverlay.Margin(ThicknessHelper::FromLengths(48, 27, 48, 27));
@@ -62,10 +100,13 @@ void MainPageController::BuildNyxOverlay() {
     image_row.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     RowDefinition caption_row;
     caption_row.Height(GridLengthHelper::Auto());
+    RowDefinition status_row;
+    status_row.Height(GridLengthHelper::Auto());
     RowDefinition input_row;
     input_row.Height(GridLengthHelper::Auto());
     m_nyxOverlay.RowDefinitions().Append(image_row);
     m_nyxOverlay.RowDefinitions().Append(caption_row);
+    m_nyxOverlay.RowDefinitions().Append(status_row);
     m_nyxOverlay.RowDefinitions().Append(input_row);
 
     // Avatar slot. Replace Assets\nyx.png with Nyx's portrait; until then the
@@ -88,13 +129,23 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxCaption.TextWrapping(TextWrapping::Wrap);
     m_nyxCaption.TextAlignment(TextAlignment::Center);
     m_nyxCaption.MaxLines(4);
-    m_nyxCaption.Margin(ThicknessHelper::FromLengths(0, 16, 0, 16));
+    m_nyxCaption.Margin(ThicknessHelper::FromLengths(0, 16, 0, 4));
+    m_nyxCaption.Foreground(SolidColorBrush({255, 230, 224, 240}));
     m_nyxCaption.Text(L"Nyx is here.");
     Grid::SetRow(m_nyxCaption, 1);
     m_nyxOverlay.Children().Append(m_nyxCaption);
 
+    m_nyxStatus = TextBlock();
+    m_nyxStatus.FontSize(16);
+    m_nyxStatus.TextAlignment(TextAlignment::Center);
+    m_nyxStatus.Foreground(SolidColorBrush({255, 255, 79, 163}));
+    m_nyxStatus.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+    m_nyxStatus.Text(L"mood: relaxed \u00b7 anim: idle");
+    Grid::SetRow(m_nyxStatus, 2);
+    m_nyxOverlay.Children().Append(m_nyxStatus);
+
     Grid input_grid;
-    Grid::SetRow(input_grid, 2);
+    Grid::SetRow(input_grid, 3);
     ColumnDefinition back_col;
     back_col.Width(GridLengthHelper::Auto());
     ColumnDefinition voice_col;
@@ -173,6 +224,8 @@ void MainPageController::EnterNyxMode() {
     m_nyx_mode = true;
     m_saved_system_prompt = m_system_prompt;
     m_system_prompt = kNyxSystemPrompt;
+    if (auto mem = LoadNyxMemory(); !mem.empty())
+        m_system_prompt += "\nMemory notes from earlier chats:\n" + mem;
     // Fresh conversation: Nyx history must not mix with chat history, and the
     // KV cache must not carry the old system prompt into her turns.
     NewChat();
@@ -204,6 +257,7 @@ void MainPageController::SendNyxMessage() {
     auto text = m_nyxInput.Text();
     if (text.empty() || m_is_running.load())
         return;
+    m_nyx_last_user = ::xllama::wstring_to_utf8(std::wstring(text.c_str()));
     m_nyxInput.Text(L"");
     m_nyxCaption.Text(L"...");
     if (!StartInference(std::wstring(text.c_str())))
@@ -214,6 +268,14 @@ void MainPageController::SendNyxMessage() {
 // turn completes (mainpage-inference.cpp).
 void MainPageController::OnNyxReply(std::string const& output_text) {
     std::wstring spoken = StripForSpeech(output_text);
+    m_nyx_emotion = ParseEmotion(output_text);
+    m_nyx_avatar_scale = (m_nyx_emotion == "excited") ? 1.04 : (m_nyx_emotion == "shy" || m_nyx_emotion == "embarrassed") ? 0.98 : 1.0;
+    if (m_nyxStatus) {
+        std::wstring status = L"mood: " + ::xllama::utf8_to_wstring(m_nyx_emotion) +
+                              L" \u00b7 anim: " + EmotionAnimation(m_nyx_emotion);
+        m_nyxStatus.Text(winrt::hstring(status.c_str()));
+    }
+    AppendNyxMemory(m_nyx_last_user, ::xllama::wstring_to_utf8(spoken));
     m_nyxCaption.Text(winrt::hstring(spoken.c_str()));
     if (m_nyx_voice && !spoken.empty())
         SpeakNyxAsync(spoken);
@@ -234,6 +296,9 @@ winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
                 break;
             }
         }
+        synth.Options().SpeakingRate(1.05);
+        synth.Options().AudioPitch(1.08);
+        synth.Options().AudioVolume(1.0);
         ::xllama::log_output(("[xllama] nyx: speaking, " +
                               std::to_string(SpeechSynthesizer::AllVoices().Size()) +
                               " voices installed\n")
@@ -356,8 +421,8 @@ void MainPageController::SetNyxSpeaking(bool speaking) {
             m_nyxMouthTimer.Stop();
         if (m_nyxAvatar) {
             if (auto scale = m_nyxAvatar.RenderTransform().try_as<ScaleTransform>()) {
-                scale.ScaleX(1.0);
-                scale.ScaleY(1.0);
+                scale.ScaleX(m_nyx_avatar_scale);
+                scale.ScaleY(m_nyx_avatar_scale);
             }
         }
         return;
@@ -376,8 +441,8 @@ void MainPageController::SetNyxSpeaking(bool speaking) {
             // Alternate open/closed beats; small enough to read as talking,
             // not bouncing.
             const bool open = (++s->m_nyxMouthPhase % 2) == 0;
-            scale.ScaleY(open ? 1.012 : 0.998);
-            scale.ScaleX(open ? 0.997 : 1.002);
+            scale.ScaleY(s->m_nyx_avatar_scale * (open ? 1.012 : 0.998));
+            scale.ScaleX(s->m_nyx_avatar_scale * (open ? 0.997 : 1.002));
         });
     }
     m_nyxMouthTimer.Start();

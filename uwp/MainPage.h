@@ -356,6 +356,10 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     bool m_nyx_conversation{false}; // Talk loop: listen, reply, listen again
     bool m_nyx_heard_speech{false};
     int m_nyx_quiet_ticks{0};
+    std::string m_nyx_last_user;
+    std::string m_nyx_emotion{"relaxed"};
+    double m_nyx_avatar_scale{1.0};
+    winrt::Windows::UI::Xaml::Controls::TextBlock m_nyxStatus{nullptr};
     std::string m_saved_system_prompt;
     winrt::Windows::UI::Xaml::DispatcherTimer m_flush_timer{nullptr};
     winrt::event_token m_flush_tick_token{};
