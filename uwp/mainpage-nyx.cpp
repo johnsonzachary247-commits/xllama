@@ -252,6 +252,8 @@ void MainPageController::BuildNyxOverlay() {
     voice_col.Width(GridLengthHelper::Auto());
     ColumnDefinition talk_col;
     talk_col.Width(GridLengthHelper::Auto());
+    ColumnDefinition outfit_col;
+    outfit_col.Width(GridLengthHelper::Auto());
     ColumnDefinition text_col;
     text_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     ColumnDefinition send_col;
@@ -259,6 +261,7 @@ void MainPageController::BuildNyxOverlay() {
     input_grid.ColumnDefinitions().Append(back_col);
     input_grid.ColumnDefinitions().Append(voice_col);
     input_grid.ColumnDefinitions().Append(talk_col);
+    input_grid.ColumnDefinitions().Append(outfit_col);
     input_grid.ColumnDefinitions().Append(text_col);
     input_grid.ColumnDefinitions().Append(send_col);
 
@@ -283,24 +286,31 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxTalkButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
     Grid::SetColumn(m_nyxTalkButton, 2);
 
+    m_nyxOutfitButton = Button();
+    m_nyxOutfitButton.Content(make_icon_label(0xE7B8, L"Outfit"));
+    m_nyxOutfitButton.MinWidth(104);
+    m_nyxOutfitButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+    Grid::SetColumn(m_nyxOutfitButton, 3);
+
     m_nyxInput = TextBox();
     m_nyxInput.PlaceholderText(L"Talk to Nyx, or type (gamepad A opens keyboard)...");
     m_nyxInput.FontSize(20);
     m_nyxInput.IsSpellCheckEnabled(false);
     prepare_pad_text_box(m_nyxInput);
     m_nyxInput.IsFocusEngagementEnabled(true);
-    Grid::SetColumn(m_nyxInput, 3);
+    Grid::SetColumn(m_nyxInput, 4);
 
     auto& send = m_nyxSendButton;
     send = Button();
     send.Content(make_icon_label(0xE724, L"Send"));
     send.MinWidth(104);
     send.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
-    Grid::SetColumn(send, 4);
+    Grid::SetColumn(send, 5);
 
     input_grid.Children().Append(back);
     input_grid.Children().Append(m_nyxVoiceButton);
     input_grid.Children().Append(m_nyxTalkButton);
+    input_grid.Children().Append(m_nyxOutfitButton);
     input_grid.Children().Append(m_nyxInput);
     input_grid.Children().Append(send);
     m_nyxOverlay.Children().Append(input_grid);
@@ -510,8 +520,21 @@ void MainPageController::WireNyxButtons() {
                 if (msg.rfind(L"nyx3d-ready", 0) == 0) {
                     s->m_nyx3d_ready = true;
                     s->Nyx3dLoadLocalClipsAsync();
+                    {   // restore saved outfit toggles
+                        std::ifstream in(NyxAnimationsDir().parent_path() /
+                                         L"nyx-outfit.txt");
+                        std::stringstream ss;
+                        ss << in.rdbuf();
+                        if (!ss.str().empty())
+                            s->Nyx3dScript(L"nyxOutfit",
+                                           ::xllama::utf8_to_wstring(ss.str()));
+                    }
                     s->Nyx3dScript(L"nyxAnim",
                                    ::xllama::utf8_to_wstring(s->m_nyx_anim));
+                } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
+                    std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt",
+                                      std::ios::trunc);
+                    out << ::xllama::wstring_to_utf8(msg.substr(11));
                 } else if (msg.rfind(L"nyx3d-error", 0) == 0) {
                     s->m_nyx3d_ready = false;
                     s->m_nyxWebView.Visibility(Visibility::Collapsed);
@@ -540,6 +563,13 @@ void MainPageController::WireNyxButtons() {
                 s->m_nyxPlayer.Pause();
                 s->SetNyxSpeaking(false);
             }
+        }
+    });
+    m_nyxOutfitButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto s = weak.lock()) {
+            s->Nyx3dScript(L"nyxPanel", L"");
+            if (s->m_nyxWebView)
+                s->m_nyxWebView.Focus(FocusState::Programmatic); // stick/A/B to page
         }
     });
     m_nyxSendButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {

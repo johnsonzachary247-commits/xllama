@@ -9,11 +9,20 @@
   #c { display:block; width:100%; height:100%; }
   #dbg { position:absolute; left:8px; top:8px; color:#ffb3d1; font:14px sans-serif;
          text-shadow:0 1px 2px #000; display:none; white-space:pre-wrap; }
+  #panel { position:absolute; right:0; top:0; height:100%; width:300px; display:none;
+           background:rgba(24,12,44,.92); color:#f3eaff; font:17px sans-serif;
+           padding:14px; box-sizing:border-box; overflow-y:auto; }
+  #panel h3 { margin:12px 0 6px; font-size:15px; color:#c9a7ff; text-transform:uppercase; }
+  #panel .row { padding:8px 10px; border-radius:8px; cursor:pointer; }
+  #panel .row.sel { background:#5b2ea6; }
+  #panel .row .st { float:right; color:#ffb3d1; }
+  #panel .hint { font-size:13px; color:#b9a8d9; margin-top:12px; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="dbg"></div>
+<div id="panel"></div>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
 <script>
@@ -490,6 +499,120 @@
 
     renderer.render(scene, camera);
   }
+
+  // ---- Side panel: outfit layers + animation test, left-stick cursor ----
+  var GROUPS = [
+    ['Jacket', ['outer_1']], ['Tank top', ['tanktop']], ['Pants', ['Pants']],
+    ['Underwear', ['underwear']], ['Boots', ['Boots']],
+    ['Hair', ['hair_base', 'hair_long']], ['Hat', ['hat']],
+    ['Choker', ['choker']], ['Necklace', ['necklace']],
+    ['Accessories', ['acce']]
+  ];
+  var outfit = {};   // group label -> visible (default true)
+  try { outfit = JSON.parse(localStorage.getItem('nyx-outfit') || '{}'); } catch (e) {}
+  var panelEl = document.getElementById('panel');
+  var panelOpen = false, panelRows = [];
+  function applyOutfit() {
+    if (!model) return;
+    GROUPS.forEach(function (g) {
+      var vis = outfit[g[0]] !== false;
+      g[1].forEach(function (n) {
+        var o = model.getObjectByName(n);
+        if (o) o.visible = vis;
+      });
+    });
+  }
+  function saveOutfit() {
+    try { localStorage.setItem('nyx-outfit', JSON.stringify(outfit)); } catch (e) {}
+    notify('nyx-outfit:' + JSON.stringify(outfit));  // host persists to LocalState
+  }
+  window.nyxOutfit = function (json) {  // host restores saved state
+    try { outfit = JSON.parse(String(json || '{}')); } catch (e) { return; }
+    applyOutfit(); if (panelOpen) buildPanel();
+  };
+  function buildPanel() {
+    panelRows = [];
+    var html = '<h3>Outfit</h3>';
+    GROUPS.forEach(function (g) {
+      html += '<div class="row" data-kind="group" data-name="' + g[0] + '">' + g[0] +
+        '<span class="st">' + (outfit[g[0]] !== false ? 'on' : 'off') + '</span></div>';
+    });
+    html += '<h3>Animations</h3>';
+    Object.keys(actions).sort().concat(['slow-turn']).forEach(function (n) {
+      html += '<div class="row" data-kind="anim" data-name="' + n + '">' + n +
+        '<span class="st">play</span></div>';
+    });
+    html += '<div class="row" data-kind="anim" data-name="idle">Stop (idle)' +
+      '<span class="st">stop</span></div>';
+    html += '<div class="hint">Left stick: cursor · A: select · B: close · Y: panel</div>';
+    panelEl.innerHTML = html;
+    var rows = panelEl.getElementsByClassName('row');
+    for (var i = 0; i < rows.length; i++) {
+      panelRows.push(rows[i]);
+      rows[i].onclick = (function (r) { return function () { activateRow(r); }; })(rows[i]);
+    }
+  }
+  function activateRow(r) {
+    if (!r) return;
+    var kind = r.getAttribute('data-kind'), name = r.getAttribute('data-name');
+    if (kind === 'group') {
+      outfit[name] = outfit[name] === false ? true : false;
+      applyOutfit(); saveOutfit(); buildPanel();
+    } else play(name);
+  }
+  window.nyxPanel = function () {
+    panelOpen = !panelOpen;
+    panelEl.style.display = panelOpen ? 'block' : 'none';
+    cursorEl.style.display = panelOpen ? 'block' : 'none';
+    if (panelOpen) buildPanel();
+  };
+
+  // Virtual cursor driven by the left stick (mouse also moves it).
+  var cursorEl = document.createElement('div');
+  cursorEl.style.cssText = 'position:absolute;width:22px;height:22px;border:3px solid #ffb3d1;' +
+    'border-radius:50%;background:rgba(255,179,209,.35);display:none;pointer-events:none;z-index:9';
+  document.body.appendChild(cursorEl);
+  var curX = innerWidth * 0.8, curY = innerHeight * 0.4, padPrev = [];
+  document.addEventListener('mousemove', function (ev) { curX = ev.clientX; curY = ev.clientY; });
+  function hoverRow() {
+    var el = document.elementFromPoint(curX, curY);
+    while (el && !(el.className && String(el.className).indexOf('row') >= 0)) el = el.parentNode;
+    panelRows.forEach(function (r) { r.className = 'row' + (r === el ? ' sel' : ''); });
+    return el;
+  }
+  function pollPad(dt) {
+    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    var pad = null;
+    for (var i = 0; i < pads.length; i++) if (pads[i]) { pad = pads[i]; break; }
+    if (!pad) return;
+    var ax = pad.axes[0] || 0, ay = pad.axes[1] || 0, dead = 0.18;
+    if (Math.abs(ax) < dead) ax = 0;
+    if (Math.abs(ay) < dead) ay = 0;
+    if (panelOpen && (ax || ay)) {  // acceleration: speed grows with deflection^2
+      var sp = 1400 * dt;
+      curX = THREE.MathUtils.clamp(curX + ax * Math.abs(ax) * sp, 0, innerWidth - 4);
+      curY = THREE.MathUtils.clamp(curY + ay * Math.abs(ay) * sp, 0, innerHeight - 4);
+    }
+    function pressed(idx) {
+      var down = !!(pad.buttons[idx] && pad.buttons[idx].pressed);
+      var was = !!padPrev[idx]; padPrev[idx] = down;
+      return down && !was;
+    }
+    if (pressed(3)) window.nyxPanel();                    // Y toggles panel
+    else if (panelOpen && pressed(1)) window.nyxPanel();  // B closes
+    else if (panelOpen && pressed(0)) activateRow(hoverRow());  // A clicks
+    if (panelOpen) {
+      cursorEl.style.left = (curX - 11) + 'px';
+      cursorEl.style.top = (curY - 11) + 'px';
+      hoverRow();
+    }
+  }
+  setInterval(function () { pollPad(1 / 60); }, 16);
+  // Apply saved outfit once the model exists (checked until loaded).
+  var outfitTimer = setInterval(function () {
+    if (model) { applyOutfit(); clearInterval(outfitTimer); }
+  }, 500);
+
   tick();
 })();
 </script>

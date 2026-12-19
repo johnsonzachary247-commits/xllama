@@ -353,6 +353,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxBackButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxTalkButton{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_nyxOutfitButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
     bool m_nyx3d_ready{false};
