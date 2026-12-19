@@ -27,7 +27,8 @@ struct HttpHead {
     int status = 0;
     std::string error;
     std::string method;
-    std::string path; // query string removed
+    std::string path;  // query string removed
+    std::string query; // after the '?', as sent; empty when there is none
     size_t content_length = 0;
     size_t body_start = 0;    // offset of the body in the bytes parsed
     std::string content_type; // the Content-Type value as sent; empty when absent

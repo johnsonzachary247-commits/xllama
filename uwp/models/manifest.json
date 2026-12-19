@@ -661,6 +661,37 @@
       ]
     },
     {
+      "_comment": "Nyx brain upgrade (owner choice 2026-12-19): hletrd/Qwen3-4B-Uncensored-GGUF Q4_K_M, abliterated Qwen3-4B finetune, Apache-2.0 (LICENSE+NOTICE travel with weights). NOT bundled (2.50 GB): downloads from HF into LocalState like any catalogue model; Nyx mode auto-selects it when present, else falls back to bundled lfm25-1.2b-instruct. Name carries qwen3 so model_is_qwen3 applies the no-think prefill (thinking off). n_ctx capped 4096. GPU offload (gpu_layers 99) like lfm2-2.6b; no measured block until a Series S bench row exists — memory/speed on console unverified at entry time, weights 2497280672 bytes.",
+      "name": "qwen3-4b-uncensored",
+      "display": "Qwen3 4B Uncensored (GGUF · GPU · 2.50 GB · Nyx brain)",
+      "model_name": "Qwen3 4B Uncensored",
+      "maker": "Alibaba Cloud (hletrd abliteration)",
+      "kind": "gguf",
+      "gpu_layers": 99,
+      "n_ctx": 4096,
+      "sampling": { "temperature": 0.7, "top_k": 20, "repetition_penalty": 1.05 },
+      "hf_base_url": "https://huggingface.co/hletrd/Qwen3-4B-Uncensored-GGUF/resolve/main",
+      "files": [
+        {
+          "filename": "LICENSE",
+          "role": "licence",
+          "approx_bytes": 11343,
+          "sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+        },
+        {
+          "filename": "NOTICE",
+          "role": "notice",
+          "approx_bytes": 352,
+          "sha256": "55612c55af6402b7330d124a55c0015c405e04c4722e23b4eb1787cb1944d9a3"
+        },
+        {
+          "filename": "Qwen3-4B-Uncensored-Q4_K_M.gguf",
+          "approx_bytes": 2497280672,
+          "sha256": "47eae2036017f2018d452cdb72a1d1619fcdbd390c0e57b83c47bc84bcca1a89"
+        }
+      ]
+    },
+    {
       "_comment": "openai/whisper-base (Apache-2.0) exported by the onnxruntime-genai 0.14.1 model builder, CPU fp32, external data merged (#555, ADR 0016). Series S asr.flag probe on package 1.11.1.2822: median RTF 0.111, English WER 6.6 %, peak 551 MiB, load 1.6 s. Speech-to-text only: role transcription keeps it out of the chat picker and chat routes. headroom_mb 650: the asr.flag probe on 1.12.0.2913 peaked at 666 MiB over a 30 MiB process (+636), rounded up.",
       "name": "whisper-base-cpu-fp32",
       "display": "Whisper base (CPU · speech-to-text)",

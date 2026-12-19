@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nyx 3D</title>
+<style>
+  html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#120a20; }
+  #c { display:block; width:100%; height:100%; }
+  #dbg { position:absolute; left:8px; top:8px; color:#ffb3d1; font:14px sans-serif;
+         text-shadow:0 1px 2px #000; display:none; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="dbg"></div>
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script>
+// Nyx 3D renderer for the Xbox UWP WebView (legacy EdgeHTML: WebGL1, no
+// modules). three r128 + baked GLB clips. Host calls window.nyxAnim(name),
+// window.nyxSpeak(0|1), window.nyxEmotion(name) via InvokeScriptAsync;
+// readiness/failure go back through window.external.notify when present.
+(function () {
+  var dbgEl = document.getElementById('dbg');
+  var debug = /[?&]debug/.test(location.search);
+  function dbg(s) { if (debug) { dbgEl.style.display = 'block'; dbgEl.textContent += s + '\n'; } }
+  function notify(s) {
+    dbg(s);
+    try { if (window.external && window.external.notify) window.external.notify(s); } catch (e) {}
+  }
+  window.onerror = function (m) { notify('nyx3d-error:' + m); };
+
+  var canvas = document.getElementById('c');
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+  } catch (e) {
+    notify('nyx3d-error:webgl ' + e);
+    return;
+  }
+  renderer.setClearColor(0x120a20, 1);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+
+  var scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x120a20, 6, 14);
+  var camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+
+  scene.add(new THREE.HemisphereLight(0xfff2ff, 0x33224d, 0.95));
+  var key = new THREE.DirectionalLight(0xffffff, 0.85);
+  key.position.set(1.5, 2.5, 3);
+  scene.add(key);
+  var rim = new THREE.DirectionalLight(0xff79c6, 0.45);
+  rim.position.set(-2, 1.5, -2);
+  scene.add(rim);
+
+  // Soft ground disc so she is grounded instead of floating in the void.
+  var ground = new THREE.Mesh(
+    new THREE.CircleGeometry(0.85, 40),
+    new THREE.MeshBasicMaterial({ color: 0x241243, transparent: true, opacity: 0.85 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = 0.001;
+  scene.add(ground);
+
+  var model = null;          // THREE.Group root of the loaded GLB
+  var mixer = null;
+  var actions = {};          // clip name -> AnimationAction
+  var current = null;        // currently playing action
+  var currentName = '';
+  var speaking = false;
+  var speakPhase = 0;
+  var blinkAt = 2 + Math.random() * 3;
+  var blinkPhase = -1;
+  var turnUntil = 0;         // slow-turn procedural rotation end time
+  var morphs = [];           // {mesh, blink:[idx], mouth:[idx], joy:[idx]}
+  var springs = [];          // secondary bones (hair/bust/skirt) w/ spring state
+  var hipsBone = null, prevHips = null;
+  var clock = new THREE.Clock();
+  var elapsed = 0;
+
+  var LOOP = { 'idle':1, 'shy-sway':1, 'think':1, 'pose':1, 'sit':1,
+               'walk':1, 'talk':1, 'look-around':1, 'dance':1 };
+
+  function play(name) {
+    if (!mixer) return;
+    if (name === 'slow-turn') {           // procedural: idle + full turn
+      turnUntil = elapsed + 4.5;
+      name = 'idle';
+    }
+    var next = actions[name] || actions['idle'];
+    if (!next) return;
+    if (next === current && LOOP[name]) return;
+    next.reset();
+    next.setLoop(LOOP[name] ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    next.clampWhenFinished = !LOOP[name];
+    next.enabled = true;
+    next.setEffectiveWeight(1);
+    if (current && current !== next) {
+      next.crossFadeFrom(current, 0.35, false);
+    }
+    next.play();
+    current = next;
+    currentName = name;
+    dbg('anim:' + name);
+  }
+
+  window.nyxAnim = function (name) { play(String(name || 'idle')); };
+  window.nyxSpeak = function (on) {
+    speaking = !!on && on !== '0';
+    if (speaking && actions['talk'] && currentName === 'idle') play('talk');
+  };
+  window.nyxEmotion = function (name) {
+    // Expression morphs when the rig has them; harmless no-op otherwise.
+    var joy = (name === 'happy' || name === 'excited' || name === 'flirty') ? 0.7 : 0;
+    for (var i = 0; i < morphs.length; i++)
+      for (var j = 0; j < morphs[i].joy.length; j++)
+        morphs[i].mesh.morphTargetInfluences[morphs[i].joy[j]] = joy;
+  };
+  window.nyxDebug = function () {
+    debug = true; dbgEl.style.display = 'block';
+    dbg('clips:' + Object.keys(actions).join(','));
+  };
+
+  function collectMorphs(root) {
+    root.traverse(function (o) {
+      if (!o.isMesh || !o.morphTargetDictionary) return;
+      var entry = { mesh: o, blink: [], mouth: [], joy: [] };
+      var dict = o.morphTargetDictionary;
+      for (var name in dict) {
+        var n = name.toLowerCase();
+        if (/blink|eye.*close|close.*eye|wink/.test(n)) entry.blink.push(dict[name]);
+        else if (/^(aa|a|mouth.*open|open.*mouth|jaw)/.test(n) || n === 'fcl_mth_a')
+          entry.mouth.push(dict[name]);
+        else if (/joy|happy|smile|fun/.test(n)) entry.joy.push(dict[name]);
+      }
+      if (entry.blink.length || entry.mouth.length || entry.joy.length) morphs.push(entry);
+    });
+  }
+
+  function frameModel(root) {
+    var box = new THREE.Box3().setFromObject(root);
+    var size = box.getSize(new THREE.Vector3());
+    var center = box.getCenter(new THREE.Vector3());
+    // Feet on the ground disc, centred horizontally.
+    root.position.x -= center.x;
+    root.position.z -= center.z;
+    root.position.y -= box.min.y;
+    var h = Math.max(size.y, 0.5);
+    var dist = (h * 0.62) / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    camera.position.set(0, h * 0.55, dist);
+    camera.lookAt(0, h * 0.52, 0);
+    dbg('height:' + h.toFixed(2) + ' dist:' + dist.toFixed(2));
+  }
+
+  // ---- Local clips (LocalState\animations, fed by the host as base64) ----
+  // .glb clips bind by bone name; .vrma clips are retargeted here with the
+  // same math used to bake the bundled clips (world delta from source rest,
+  // Ry180 conjugation: VRMA rigs face +Z, VRM target faces -Z).
+  var targetHuman = {};   // humanoid bone -> target bone name
+  var targetParent = {};  // target bone name -> parent bone name
+  var hipsRest = null;
+
+  function parseGLB(buf) {
+    var dv = new DataView(buf);
+    var jsonLen = dv.getUint32(12, true);
+    var json = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
+    var binOff = 20 + jsonLen;
+    var binLen = dv.getUint32(binOff, true);
+    return { json: json, bin: new Uint8Array(buf, binOff + 8, binLen) };
+  }
+  function accessorValues(g, idx) {
+    var a = g.json.accessors[idx], bv = g.json.bufferViews[a.bufferView];
+    var n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
+    var stride = bv.byteStride || 4 * n;
+    var base = (bv.byteOffset || 0) + (a.byteOffset || 0);
+    var dv = new DataView(g.bin.buffer, g.bin.byteOffset, g.bin.byteLength);
+    var out = [];
+    for (var k = 0; k < a.count; k++) {
+      var v = [];
+      for (var c = 0; c < n; c++) v.push(dv.getFloat32(base + k * stride + 4 * c, true));
+      out.push(v);
+    }
+    return out;
+  }
+  function retargetVRMA(name, buf) {
+    var g = parseGLB(buf), j = g.json;
+    var ext = j.extensions && j.extensions.VRMC_vrm_animation;
+    if (!ext) throw new Error('no VRMC_vrm_animation');
+    var srcHuman = {};
+    for (var b in ext.humanoid.humanBones) srcHuman[b] = ext.humanoid.humanBones[b].node;
+    var sparent = {};
+    j.nodes.forEach(function (n, i) {
+      (n.children || []).forEach(function (c) { sparent[c] = i; });
+    });
+    function q(arr) { return new THREE.Quaternion(arr[0], arr[1], arr[2], arr[3]); }
+    var restW = {};
+    function solveRest(i) {
+      if (restW[i]) return restW[i];
+      var lr = q(j.nodes[i].rotation || [0, 0, 0, 1]);
+      restW[i] = (i in sparent) ? solveRest(sparent[i]).clone().multiply(lr) : lr;
+      return restW[i];
+    }
+    j.nodes.forEach(function (_, i) { solveRest(i); });
+    var chans = {};
+    var anim = j.animations[0];
+    anim.channels.forEach(function (ch) {
+      var s = anim.samplers[ch.sampler];
+      chans[ch.target.node + ':' + ch.target.path] = {
+        times: accessorValues(g, s.input).map(function (v) { return v[0]; }),
+        values: accessorValues(g, s.output)
+      };
+    });
+    var dur = 0;
+    for (var key in chans) dur = Math.max(dur, chans[key].times[chans[key].times.length - 1]);
+    function sample(node, path, t) {
+      var ch = chans[node + ':' + path];
+      if (!ch) return null;
+      var ts = ch.times, vs = ch.values;
+      t = Math.max(ts[0], Math.min(ts[ts.length - 1], t));
+      var k = 0;
+      while (k < ts.length - 2 && ts[k + 1] < t) k++;
+      if (vs.length === 1) return vs[0];
+      var f = ts[k + 1] === ts[k] ? 0 : (t - ts[k]) / (ts[k + 1] - ts[k]);
+      if (path === 'rotation') {
+        var out = new THREE.Quaternion();
+        out.slerpQuaternions(q(vs[k]), q(vs[k + 1]), f);
+        return [out.x, out.y, out.z, out.w];
+      }
+      return vs[k].map(function (v, i) { return v + f * (vs[k + 1][i] - v); });
+    }
+    function srcWorld(t) {
+      var W = {};
+      function solve(i) {
+        if (W[i]) return W[i];
+        var lr = q(sample(i, 'rotation', t) || j.nodes[i].rotation || [0, 0, 0, 1]);
+        var lt = sample(i, 'translation', t) || j.nodes[i].translation || [0, 0, 0];
+        if (i in sparent) {
+          var p = solve(sparent[i]);
+          var off = new THREE.Vector3(lt[0], lt[1], lt[2]).applyQuaternion(p.rot);
+          W[i] = { rot: p.rot.clone().multiply(lr),
+                   pos: [p.pos[0] + off.x, p.pos[1] + off.y, p.pos[2] + off.z] };
+        } else {
+          W[i] = { rot: lr, pos: lt.slice() };
+        }
+        return W[i];
+      }
+      j.nodes.forEach(function (_, i) { solve(i); });
+      return W;
+    }
+    function restPos(node) {
+      var chain = [], i = node;
+      while (true) { chain.push(i); if (!(i in sparent)) break; i = sparent[i]; }
+      var pos = new THREE.Vector3(), rot = new THREE.Quaternion();
+      chain.reverse().forEach(function (idx) {
+        var lt = j.nodes[idx].translation || [0, 0, 0];
+        pos.add(new THREE.Vector3(lt[0], lt[1], lt[2]).applyQuaternion(rot));
+        rot.multiply(q(j.nodes[idx].rotation || [0, 0, 0, 1]));
+      });
+      return pos;
+    }
+    var thumb = { leftThumbMetacarpal: 'leftThumbProximal',
+      leftThumbProximal: 'leftThumbIntermediate', leftThumbDistal: 'leftThumbDistal',
+      rightThumbMetacarpal: 'rightThumbProximal',
+      rightThumbProximal: 'rightThumbIntermediate', rightThumbDistal: 'rightThumbDistal' };
+    var mapped = {};  // target bone name -> source node
+    for (var bone in srcHuman) {
+      var tb = thumb[bone] || bone;
+      if (targetHuman[tb]) mapped[targetHuman[tb]] = srcHuman[bone];
+    }
+    var srcHipsRest = restPos(srcHuman.hips);
+    var toeRestY = Math.min(restPos(srcHuman.leftToes).y, restPos(srcHuman.rightToes).y);
+    var FPS = 30, nframes = Math.round(dur * FPS) + 1, times = [];
+    for (var fr = 0; fr < nframes; fr++) times.push(fr / FPS);
+    var minToe = 1e9;
+    for (var s2 = 0; s2 < nframes; s2 += 3) {
+      var W0 = srcWorld(times[s2]);
+      minToe = Math.min(minToe, W0[srcHuman.leftToes].pos[1], W0[srcHuman.rightToes].pos[1]);
+    }
+    var yShift = toeRestY - minToe;
+    var clipScale = hipsRest ? hipsRest.y / srcHipsRest.y : 1;
+    var trackVals = {};
+    for (var tn in mapped) trackVals[tn] = [];
+    var hipsVals = [];
+    times.forEach(function (t) {
+      var W = srcWorld(t), desired = {};
+      function desiredFor(name2) {
+        if (desired[name2]) return desired[name2];
+        if (mapped[name2] !== undefined) {
+          var sn = mapped[name2];
+          var D = W[sn].rot.clone().multiply(restW[sn].clone().invert());
+          desired[name2] = new THREE.Quaternion(-D.x, D.y, -D.z, D.w).normalize();
+        } else if (targetParent[name2]) {
+          desired[name2] = desiredFor(targetParent[name2]);
+        } else {
+          desired[name2] = new THREE.Quaternion();
+        }
+        return desired[name2];
+      }
+      for (var tn2 in mapped) {
+        var dw = desiredFor(tn2);
+        var pw = targetParent[tn2] ? desiredFor(targetParent[tn2]) : new THREE.Quaternion();
+        var local = pw.clone().invert().multiply(dw).normalize();
+        var arr = trackVals[tn2];
+        if (arr.length >= 4) {
+          var dot = local.x * arr[arr.length - 4] + local.y * arr[arr.length - 3] +
+                    local.z * arr[arr.length - 2] + local.w * arr[arr.length - 1];
+          if (dot < 0) { local.x *= -1; local.y *= -1; local.z *= -1; local.w *= -1; }
+        }
+        arr.push(local.x, local.y, local.z, local.w);
+      }
+      var hp = sample(srcHuman.hips, 'translation', t) || [srcHipsRest.x, srcHipsRest.y, srcHipsRest.z];
+      hipsVals.push(
+        hipsRest.x - (hp[0] - srcHipsRest.x) * clipScale,
+        hipsRest.y + ((hp[1] + yShift) - srcHipsRest.y) * clipScale,
+        hipsRest.z - (hp[2] - srcHipsRest.z) * clipScale);
+    });
+    var tracks = [];
+    for (var tn3 in trackVals)
+      tracks.push(new THREE.QuaternionKeyframeTrack(tn3 + '.quaternion', times, trackVals[tn3]));
+    if (targetHuman.hips)
+      tracks.push(new THREE.VectorKeyframeTrack(targetHuman.hips + '.position', times, hipsVals));
+    return new THREE.AnimationClip(name, dur, tracks);
+  }
+
+  window.nyxLoadClip = function (name, base64) {
+    try {
+      var bin = atob(base64), buf = new ArrayBuffer(bin.length);
+      var bytes = new Uint8Array(buf);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var g = parseGLB(buf);
+      if (g.json.extensions && g.json.extensions.VRMC_vrm_animation) {
+        actions[name] = mixer.clipAction(retargetVRMA(name, buf));
+        notify('nyx3d-clip:' + name);
+        return;
+      }
+      new THREE.GLTFLoader().parse(buf, '', function (gltf) {
+        (gltf.animations || []).forEach(function (clip, idx) {
+          actions[idx === 0 ? name : clip.name] = mixer.clipAction(clip);
+        });
+        notify('nyx3d-clip:' + name);
+      }, function (err) { notify('nyx3d-error:clip ' + name + ' ' + err); });
+    } catch (e) {
+      notify('nyx3d-error:clip ' + name + ' ' + e.message);
+    }
+  };
+  window.nyxClips = function () { return Object.keys(actions).join(','); };
+  // Test hook (headless retarget verification); harmless on console.
+  window.nyx3dTest = {
+    retargetVRMA: retargetVRMA,
+    setTarget: function (human, parent, hips) {
+      targetHuman = human; targetParent = parent;
+      hipsRest = new THREE.Vector3(hips[0], hips[1], hips[2]);
+    }
+  };
+
+  var loader = new THREE.GLTFLoader();
+  loader.load('nyx-model.glb', function (gltf) {
+    model = gltf.scene;
+    scene.add(model);
+    frameModel(model);
+    collectMorphs(model);
+    // Secondary-motion bones: VRM spring bones do not simulate under plain
+    // GLTFLoader, so drive hair/bust/skirt bones with a damped spring fed by
+    // hips motion. Preserved bone names come from the VRM export.
+    model.traverse(function (o) {
+      if (!o.isBone) return;
+      if (/hips|pelvis/i.test(o.name) && !hipsBone) hipsBone = o;
+      if (/hair|bust|breast|skirt|ponytail|twintail|tail|ribbon/i.test(o.name))
+        springs.push({ bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
+                       phase: Math.random() * 6.28 });
+    });
+    dbg('springs:' + springs.length);
+    // Humanoid map for VRMA retargeting of locally-added clips.
+    try {
+      var exts = gltf.parser.json.extensions || {};
+      var nodeNames = gltf.parser.json.nodes.map(function (n) { return n.name; });
+      if (exts.VRM && exts.VRM.humanoid)  // VRM 0.x: list of {bone,node}
+        exts.VRM.humanoid.humanBones.forEach(function (h) {
+          targetHuman[h.bone] = nodeNames[h.node];
+        });
+      if (exts.VRMC_vrm && exts.VRMC_vrm.humanoid)  // VRM 1.0: dict bone->{node}
+        for (var hb in exts.VRMC_vrm.humanoid.humanBones)
+          targetHuman[hb] = nodeNames[exts.VRMC_vrm.humanoid.humanBones[hb].node];
+      // Spring joints by name for procedural jiggle (47 groups on Nyx).
+      var springNames = {};
+      if (exts.VRMC_springBone)
+        (exts.VRMC_springBone.springs || []).forEach(function (s) {
+          (s.joints || []).forEach(function (jn) { springNames[nodeNames[jn.node]] = 1; });
+        });
+      if (exts.VRM && exts.VRM.secondaryAnimation)
+        (exts.VRM.secondaryAnimation.boneGroups || []).forEach(function (grp) {
+          (grp.bones || []).forEach(function (bn) { springNames[nodeNames[bn]] = 1; });
+        });
+      model.traverse(function (o) {
+        if (o.isBone && springNames[o.name] &&
+            !springs.some(function (sp) { return sp.bone === o; }))
+          springs.push({ bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
+                         phase: Math.random() * 6.28 });
+      });
+      dbg('spring joints:' + springs.length);
+      model.traverse(function (o) {
+        if (o.isBone && o.parent && o.parent.isBone) targetParent[o.name] = o.parent.name;
+        if (o.isBone && o.name === targetHuman.hips) hipsRest = o.position.clone();
+      });
+    } catch (e) { dbg('humanoid map failed: ' + e.message); }
+    mixer = new THREE.AnimationMixer(model);
+    (gltf.animations || []).forEach(function (clip) {
+      actions[clip.name] = mixer.clipAction(clip);
+    });
+    mixer.addEventListener('finished', function (e) {
+      if (e.action === current && !LOOP[currentName]) play('idle');
+    });
+    play('idle');
+    notify('nyx3d-ready:' + Object.keys(actions).join(','));
+  }, undefined, function (err) {
+    notify('nyx3d-error:load ' + (err && err.message ? err.message : err));
+  });
+
+  function resize() {
+    var w = window.innerWidth || 1280, h = window.innerHeight || 720;
+    renderer.setSize(w, h, false);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function tick() {
+    requestAnimationFrame(tick);
+    var dt = Math.min(clock.getDelta(), 0.1);
+    elapsed += dt;
+    if (mixer) mixer.update(dt);
+
+    if (model) {
+      // Procedural slow-turn on top of whatever clip is playing.
+      if (elapsed < turnUntil) model.rotation.y += dt * (Math.PI * 2 / 4.5);
+      else model.rotation.y *= Math.pow(0.001, dt); // ease back to facing front
+      // Gentle breathing bob when no clip is driving her (still model).
+      if (!current) model.position.y = Math.sin(elapsed * 1.6) * 0.008;
+    }
+
+    // Blink: quick close/open every few seconds.
+    if (blinkPhase < 0 && elapsed > blinkAt) blinkPhase = 0;
+    if (blinkPhase >= 0) {
+      blinkPhase += dt / 0.22;
+      var b = blinkPhase >= 1 ? 0 : Math.sin(Math.min(blinkPhase, 1) * Math.PI);
+      for (var i = 0; i < morphs.length; i++)
+        for (var j = 0; j < morphs[i].blink.length; j++)
+          morphs[i].mesh.morphTargetInfluences[morphs[i].blink[j]] = b;
+      if (blinkPhase >= 1) { blinkPhase = -1; blinkAt = elapsed + 1.8 + Math.random() * 3.5; }
+    }
+
+    // Mouth amplitude while speaking (pseudo-viseme, not lip-sync).
+    speakPhase += dt * (speaking ? 11 : 0);
+    var mouth = speaking
+      ? Math.max(0, Math.sin(speakPhase) * 0.6 + Math.sin(speakPhase * 2.7) * 0.4) * 0.85
+      : 0;
+    for (var k = 0; k < morphs.length; k++)
+      for (var m = 0; m < morphs[k].mouth.length; m++)
+        morphs[k].mesh.morphTargetInfluences[morphs[k].mouth[m]] = mouth;
+
+    // Spring secondary motion: hips velocity + idle sway drive damped
+    // oscillators on hair/bust/skirt bones, applied over the clip pose.
+    if (springs.length) {
+      var driveX = Math.sin(elapsed * 1.7) * 0.6, driveZ = Math.cos(elapsed * 1.3) * 0.6;
+      if (hipsBone) {
+        var hp = new THREE.Vector3();
+        hipsBone.getWorldPosition(hp);
+        if (prevHips && dt > 0) {
+          driveX += THREE.MathUtils.clamp((hp.y - prevHips.y) / dt, -2, 2) * 2.2;
+          driveZ += THREE.MathUtils.clamp((hp.x - prevHips.x) / dt, -2, 2) * 2.2;
+        }
+        prevHips = hp;
+      }
+      if (speaking) driveX += Math.sin(speakPhase) * 0.5;
+      var q = new THREE.Quaternion(), e = new THREE.Euler();
+      for (var s = 0; s < springs.length; s++) {
+        var sp = springs[s];
+        var stiff = 42, damp = 5.5;
+        sp.vx += ((driveX * 0.05 + Math.sin(elapsed * 2.1 + sp.phase) * 0.012) - sp.x) * stiff * dt - sp.vx * damp * dt;
+        sp.vz += ((driveZ * 0.05 + Math.cos(elapsed * 1.8 + sp.phase) * 0.012) - sp.z) * stiff * dt - sp.vz * damp * dt;
+        sp.x = THREE.MathUtils.clamp(sp.x + sp.vx * dt, -0.28, 0.28);
+        sp.z = THREE.MathUtils.clamp(sp.z + sp.vz * dt, -0.28, 0.28);
+        e.set(sp.x, 0, sp.z);
+        q.setFromEuler(e);
+        sp.bone.quaternion.copy(sp.rest).multiply(q);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+  tick();
+})();
+</script>
+</body>
+</html>

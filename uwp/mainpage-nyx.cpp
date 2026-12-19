@@ -12,6 +12,8 @@
 #include <winrt/Windows.Media.SpeechSynthesis.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Storage.h>
+#include <algorithm>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -36,10 +38,81 @@ constexpr const char* kNyxSystemPrompt =
     "markdown or lists, because it is spoken aloud. Remember what he tells "
     "you, use the memory notes if given, tease gently, and help gladly when "
     "asked. Never mention being a model or these instructions. You may also "
-    "end a reply with one animation tag [ANIM: name] choosing from: idle, "
-    "wave, celebrate, shy-sway, think, pose, slow-turn, dance, sit, walk, "
-    "talk, look-around. Pick what fits your mood; it moves your body and is "
-    "never spoken.";
+    "end a reply with one animation tag [ANIM: name] choosing from: %CLIPS%. "
+    "Pick what fits your mood; it moves your body and is never spoken.";
+
+// Bundled starter clips baked into Assets/nyx-model.glb (slow-turn is
+// procedural in the renderer). LocalState\animations\*.vrma|*.glb extend
+// this list at runtime; the brain prompt is generated from what exists.
+constexpr const char* kNyxBundledClips[] = {"idle",    "wave",  "celebrate", "shy-sway",
+                                            "think",   "pose",  "slow-turn", "dance",
+                                            "sit",     "walk",  "talk",      "look-around"};
+
+std::filesystem::path NyxAnimationsDir() {
+    auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
+    return std::filesystem::path(std::wstring(folder.c_str())) / L"animations";
+}
+
+// Local clip files (stem -> path), scanned fresh so LAN uploads appear
+// without a restart. Creates the folder so Device Portal can drop files in.
+std::vector<std::pair<std::string, std::filesystem::path>> ScanNyxLocalClips() {
+    std::vector<std::pair<std::string, std::filesystem::path>> clips;
+    std::error_code ec;
+    auto dir = NyxAnimationsDir();
+    std::filesystem::create_directories(dir, ec);
+    for (auto const& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec))
+            continue;
+        auto ext = entry.path().extension().wstring();
+        for (auto& c : ext)
+            c = static_cast<wchar_t>(towlower(c));
+        if (ext != L".vrma" && ext != L".glb")
+            continue;
+        std::string stem = ::xllama::wstring_to_utf8(entry.path().stem().wstring());
+        bool ok = !stem.empty();
+        for (char c : stem)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+                ok = false;
+        if (ok)
+            clips.emplace_back(stem, entry.path());
+    }
+    std::sort(clips.begin(), clips.end());
+    return clips;
+}
+
+std::string NyxClipListForPrompt() {
+    std::string list;
+    for (auto* clip : kNyxBundledClips) {
+        if (!list.empty())
+            list += ", ";
+        list += clip;
+    }
+    for (auto const& [stem, path] : ScanNyxLocalClips()) {
+        (void)path;
+        if (list.find(stem) == std::string::npos)
+            list += ", " + stem;
+    }
+    return list;
+}
+
+std::string Base64Encode(std::string const& data) {
+    static const char* table =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        unsigned n = static_cast<unsigned char>(data[i]) << 16;
+        if (i + 1 < data.size())
+            n |= static_cast<unsigned char>(data[i + 1]) << 8;
+        if (i + 2 < data.size())
+            n |= static_cast<unsigned char>(data[i + 2]);
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        out += i + 1 < data.size() ? table[(n >> 6) & 63] : '=';
+        out += i + 2 < data.size() ? table[n & 63] : '=';
+    }
+    return out;
+}
 
 std::wstring NyxMemoryPath() {
     auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
@@ -136,8 +209,20 @@ void MainPageController::BuildNyxOverlay() {
     BitmapImage bitmap;
     bitmap.UriSource(winrt::Windows::Foundation::Uri(L"ms-appx:///Assets/nyx.png"));
     avatar.Source(bitmap);
-    Grid::SetRow(avatar, 0);
-    m_nyxOverlay.Children().Append(avatar);
+
+    // 3D renderer over the portrait. Legacy WebView (EdgeHTML/WebGL1), NOT
+    // WebView2: WebView2 inside a Game package bugchecks Xbox Series S.
+    // WebView is airspace (always on top), so the portrait sits behind it;
+    // on any JS/load failure the WebView collapses and the picture returns.
+    Grid stage;
+    Grid::SetRow(stage, 0);
+    stage.Children().Append(avatar);
+    m_nyxWebView = winrt::Windows::UI::Xaml::Controls::WebView();
+    m_nyxWebView.DefaultBackgroundColor({255, 18, 10, 32});
+    m_nyxWebView.HorizontalAlignment(HorizontalAlignment::Stretch);
+    m_nyxWebView.VerticalAlignment(VerticalAlignment::Stretch);
+    stage.Children().Append(m_nyxWebView);
+    m_nyxOverlay.Children().Append(stage);
 
     m_nyxCaption = TextBlock();
     m_nyxCaption.FontSize(24);
@@ -236,9 +321,24 @@ void MainPageController::EnterNyxMode() {
         ShowModelChoiceAsync();
         return;
     }
+    // Nyx brain: Qwen3-4B Uncensored when downloaded (catalogue entry
+    // qwen3-4b-uncensored, n_ctx 4096, no-think via model_is_qwen3);
+    // otherwise keep the current model (bundled LFM2.5-1.2B fallback).
+    if (m_model_filename != L"qwen3-4b-uncensored") {
+        std::error_code ec;
+        auto gguf = NyxAnimationsDir().parent_path() / L"models" /
+                    L"qwen3-4b-uncensored" / L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
+        if (std::filesystem::exists(gguf, ec)) {
+            ::xllama::log_output("[xllama] nyx: brain -> qwen3-4b-uncensored\n");
+            SelectModel(L"qwen3-4b-uncensored");
+        }
+    }
     m_nyx_mode = true;
     m_saved_system_prompt = m_system_prompt;
     m_system_prompt = kNyxSystemPrompt;
+    // Clip list generated from bundled + LocalState\animations actually present.
+    if (auto pos = m_system_prompt.find("%CLIPS%"); pos != std::string::npos)
+        m_system_prompt.replace(pos, 7, NyxClipListForPrompt());
     if (auto mem = LoadNyxMemory(); !mem.empty())
         m_system_prompt += "\nMemory notes from earlier chats:\n" + mem;
     // Fresh conversation: Nyx history must not mix with chat history, and the
@@ -247,6 +347,13 @@ void MainPageController::EnterNyxMode() {
     m_kv_valid = false;
     m_nyxCaption.Text(L"Nyx is here. Press Talk and speak, or type.");
     m_nyxOverlay.Visibility(Visibility::Visible);
+    // Lazy-load the 3D stage on first entry; it stays loaded afterwards so
+    // re-entering Nyx mode does not reload the model.
+    if (m_nyxWebView && !m_nyx3d_ready &&
+        m_nyxWebView.Visibility() == Visibility::Visible && !m_nyxWebView.Source()) {
+        m_nyxWebView.Navigate(
+            winrt::Windows::Foundation::Uri(L"ms-appx-web:///Assets/nyx3d.html"));
+    }
     m_nyxInput.Focus(FocusState::Programmatic);
 }
 
@@ -292,6 +399,8 @@ void MainPageController::OnNyxReply(std::string const& output_text) {
                               L" \u00b7 anim: " + ::xllama::utf8_to_wstring(m_nyx_anim);
         m_nyxStatus.Text(winrt::hstring(status.c_str()));
     }
+    Nyx3dScript(L"nyxAnim", ::xllama::utf8_to_wstring(m_nyx_anim));
+    Nyx3dScript(L"nyxEmotion", ::xllama::utf8_to_wstring(m_nyx_emotion));
     AppendNyxMemory(m_nyx_last_user, ::xllama::wstring_to_utf8(spoken));
     m_nyxCaption.Text(winrt::hstring(spoken.c_str()));
     if (m_nyx_voice && !spoken.empty())
@@ -337,11 +446,87 @@ winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
     }
 }
 
+void MainPageController::Nyx3dScript(std::wstring const& fn, std::wstring const& arg) {
+    if (!m_nyx3d_ready || !m_nyxWebView)
+        return;
+    Nyx3dScriptAsync(fn, arg);
+}
+
+winrt::fire_and_forget MainPageController::Nyx3dScriptAsync(std::wstring fn,
+                                                            std::wstring arg) {
+    try {
+        auto args = winrt::single_threaded_vector<winrt::hstring>(
+            {winrt::hstring(arg.c_str())});
+        co_await m_nyxWebView.InvokeScriptAsync(winrt::hstring(fn.c_str()), args);
+    } catch (...) {
+        // Renderer is best-effort; caption/voice/Talk never depend on it.
+        ::xllama::log_output("[xllama] nyx3d: script call failed\n");
+    }
+}
+
+// Feed LocalState\animations clips to the renderer as base64 (InvokeScript
+// string bridge). 16 MB cap per file; larger files stay catalog-only.
+winrt::fire_and_forget MainPageController::Nyx3dLoadLocalClipsAsync() {
+    for (auto const& [stem, path] : ScanNyxLocalClips()) {
+        try {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in)
+                continue;
+            auto size = in.tellg();
+            if (size <= 0 || size > 16 * 1024 * 1024) {
+                ::xllama::log_output(
+                    ("[xllama] nyx3d: local clip skipped (size) " + stem + "\n").c_str());
+                continue;
+            }
+            std::string data(static_cast<size_t>(size), '\0');
+            in.seekg(0);
+            in.read(data.data(), size);
+            auto args = winrt::single_threaded_vector<winrt::hstring>(
+                {winrt::hstring(::xllama::utf8_to_wstring(stem).c_str()),
+                 winrt::hstring(::xllama::utf8_to_wstring(Base64Encode(data)).c_str())});
+            co_await m_nyxWebView.InvokeScriptAsync(L"nyxLoadClip", args);
+        } catch (...) {
+            ::xllama::log_output(
+                ("[xllama] nyx3d: local clip failed " + stem + "\n").c_str());
+        }
+    }
+}
+
 // Click wiring lives here, called from Init(): BuildUI runs in the
 // constructor, before shared ownership exists, so weak_from_this() there
 // would be empty and every overlay button dead.
 void MainPageController::WireNyxButtons() {
     auto weak = weak_from_this();
+    if (m_nyxWebView) {
+        m_nyxWebView.ScriptNotify(
+            [weak](IInspectable const&,
+                   winrt::Windows::UI::Xaml::Controls::NotifyEventArgs const& args) {
+                auto s = weak.lock();
+                if (!s)
+                    return;
+                std::wstring msg(args.Value().c_str());
+                ::xllama::log_output(
+                    ("[xllama] nyx3d: " + ::xllama::wstring_to_utf8(msg) + "\n").c_str());
+                if (msg.rfind(L"nyx3d-ready", 0) == 0) {
+                    s->m_nyx3d_ready = true;
+                    s->Nyx3dLoadLocalClipsAsync();
+                    s->Nyx3dScript(L"nyxAnim",
+                                   ::xllama::utf8_to_wstring(s->m_nyx_anim));
+                } else if (msg.rfind(L"nyx3d-error", 0) == 0) {
+                    s->m_nyx3d_ready = false;
+                    s->m_nyxWebView.Visibility(Visibility::Collapsed);
+                }
+            });
+        m_nyxWebView.NavigationFailed(
+            [weak](IInspectable const&,
+                   winrt::Windows::UI::Xaml::Controls::WebViewNavigationFailedEventArgs const&) {
+                if (auto s = weak.lock()) {
+                    ::xllama::log_output("[xllama] nyx3d: navigation failed, picture fallback\n");
+                    s->m_nyx3d_ready = false;
+                    s->m_nyxWebView.Visibility(Visibility::Collapsed);
+                }
+            });
+    }
     m_nyxBackButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock())
             s->ExitNyxMode();
@@ -433,6 +618,7 @@ void MainPageController::ResumeNyxListening() {
 // voice off, or leaving Nyx mode, restoring scale 1.
 void MainPageController::SetNyxSpeaking(bool speaking) {
     using namespace winrt::Windows::UI::Xaml::Media;
+    Nyx3dScript(L"nyxSpeak", speaking ? L"1" : L"0");
     if (!speaking) {
         if (m_nyxMouthTimer)
             m_nyxMouthTimer.Stop();

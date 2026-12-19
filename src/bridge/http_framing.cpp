@@ -87,8 +87,10 @@ HttpHead parse_http_head(std::string_view data, size_t max_body) {
             return fail(400, "malformed request line");
     head.method = std::string(line.substr(0, sp1));
     head.path = std::string(line.substr(sp1 + 1, sp2 - sp1 - 1));
-    if (const size_t q = head.path.find('?'); q != std::string::npos)
+    if (const size_t q = head.path.find('?'); q != std::string::npos) {
+        head.query = head.path.substr(q + 1);
         head.path.erase(q);
+    }
 
     bool have_length = false;
     size_t pos = line_end == std::string_view::npos ? text.size() : line_end + 2;

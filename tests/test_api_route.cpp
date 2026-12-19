@@ -46,6 +46,14 @@ TEST_CASE("api route: every documented method and path reaches its handler") {
     CHECK(resolve_api_route("POST", "/v1/rerank") == ApiRoute::Rerank);
     CHECK(resolve_api_route("GET", "/v1/rerank") == ApiRoute::NotFound);
     CHECK(resolve_api_route("POST", "/rerank") == ApiRoute::NotFound);
+    // One path, three methods: the Nyx animation catalog, upload and delete.
+    CHECK(resolve_api_route("GET", "/api/animations") == ApiRoute::Animations);
+    CHECK(resolve_api_route("POST", "/api/animations") == ApiRoute::AnimationsUpload);
+    CHECK(resolve_api_route("DELETE", "/api/animations") == ApiRoute::AnimationsDelete);
+    CHECK(resolve_api_route("PUT", "/api/animations") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/animations/file") == ApiRoute::AnimationsFile);
+    CHECK(resolve_api_route("POST", "/api/animations/file") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("DELETE", "/api/animations/file") == ApiRoute::NotFound);
 }
 
 TEST_CASE("api route: OPTIONS is the preflight on any path") {
@@ -58,7 +66,16 @@ TEST_CASE("api route: a known path with another method is not served") {
     for (const xllama::ApiRouteEntry& entry : xllama::kApiRoutes) {
         CAPTURE(entry.path);
         for (const std::string_view other : {"GET", "POST", "DELETE", "HEAD", "PUT"}) {
-            if (other != entry.method)
+            // /api/animations is served under three methods; a method the
+            // table does not pair with the path is still a 404.
+            const bool served = [&] {
+                for (const xllama::ApiRouteEntry& e : xllama::kApiRoutes) {
+                    if (e.method == other && e.path == entry.path)
+                        return true;
+                }
+                return false;
+            }();
+            if (!served)
                 CHECK(resolve_api_route(other, entry.path) == ApiRoute::NotFound);
         }
     }
@@ -80,6 +97,18 @@ TEST_CASE("api route: a query string is gone before the route is resolved") {
     const xllama::HttpHead head = xllama::parse_http_head(req);
     REQUIRE(head.status == 0);
     CHECK(resolve_api_route(head.method, head.path) == ApiRoute::Ps);
+    CHECK(head.query == "verbose=1"); // kept for the routes that read it
+}
+
+TEST_CASE("api route: an animation upload carries its file name in the query") {
+    const std::string req =
+        "POST /api/animations?name=wave.vrma HTTP/1.1\r\nHost: xbox\r\n"
+        "Content-Length: 4\r\n\r\n....";
+    const xllama::HttpHead head = xllama::parse_http_head(req);
+    REQUIRE(head.status == 0);
+    CHECK(resolve_api_route(head.method, head.path) == ApiRoute::AnimationsUpload);
+    CHECK(head.query == "name=wave.vrma");
+    CHECK(head.content_length == 4);
 }
 
 TEST_CASE("api route: the table names each method and path once") {

@@ -1365,6 +1365,7 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 | `test_api_rerank.cpp`              | `api_rerank.h`: request fields, each refusal and its param, reply order, `top_n`, `return_documents`                                                     |
 | `test_rerank.cpp`                  | `rerank.h` pair layout, truncation, order; opt-in parity on the #558 fixture (`XLLAMA_TEST_RERANK_MODEL`)                                                |
 | `test_api_route.cpp`               | `api_route.h` — every route, method mismatch, exact match, preflight                                                                                     |
+| `test_nyx_animations.cpp`          | `nyx_animations.h` — bundled clips, filename rule, `name` query decoding, catalog merge/shadow                                                           |
 | `test_api_delete.cpp`              | `api_delete.h`: DELETE /api/delete; models\ list/size/remove (loaded, adapter base, .complete, incomplete leftover, `.removing`, shards, POSIX symlinks) |
 | `test_json_utils.cpp`              | `json_utils.h`                                                                                                                                           |
 | `test_kv_store.cpp`                | `kv_store.h`                                                                                                                                             |

@@ -111,6 +111,12 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void OnNyxReply(std::string const& output_text); // UI thread, turn complete
     winrt::fire_and_forget SpeakNyxAsync(std::wstring text);
     void SetNyxSpeaking(bool speaking); // portrait mouth-pulse timer
+    // 3D renderer (Assets/nyx3d.html in legacy WebView; WebView2 in a Game
+    // package bugchecks Series S). Picture stays as fallback until JS
+    // notifies ready; any failure falls back to the picture.
+    void Nyx3dScript(std::wstring const& fn, std::wstring const& arg);
+    winrt::fire_and_forget Nyx3dScriptAsync(std::wstring fn, std::wstring arg);
+    winrt::fire_and_forget Nyx3dLoadLocalClipsAsync(); // LocalState\animations -> JS
     void ResumeNyxListening(); // conversation loop back to the mic
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
@@ -348,6 +354,8 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxTalkButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
+    winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
+    bool m_nyx3d_ready{false};
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};
     int m_nyxMouthPhase{0};
     winrt::Windows::Media::Playback::MediaPlayer m_nyxPlayer{nullptr};

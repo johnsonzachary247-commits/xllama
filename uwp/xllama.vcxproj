@@ -247,6 +247,16 @@
     <Image Include="Assets\*.png" />
   </ItemGroup>
 
+  <!-- Nyx 3D renderer: legacy WebView page + three r128 + baked-clip GLB.
+       Content (not None) so ms-appx-web can serve them to the WebView. -->
+  <ItemGroup>
+    <Content Include="Assets\nyx3d.html" />
+    <Content Include="Assets\three.min.js" />
+    <Content Include="Assets\GLTFLoader.js" />
+    <Content Include="Assets\nyx-model.glb" />
+    <Content Include="Assets\three-LICENSE.txt" />
+  </ItemGroup>
+
   <!-- =====================================================================
        Source files — ORT GenAI + DirectML engine (llama.cpp removed from UWP)
        ===================================================================== -->

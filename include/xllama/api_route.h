@@ -33,6 +33,10 @@ enum class ApiRoute {
     ImagesGenerations,
     AudioTranscriptions,
     Rerank,
+    Animations,       // GET /api/animations: bundled + LocalState clips
+    AnimationsUpload, // POST /api/animations?name=<file>: raw .vrma/.glb body
+    AnimationsDelete, // DELETE /api/animations?name=<file>: local clips only
+    AnimationsFile,   // GET /api/animations/file?name=<file>: raw local bytes
 };
 
 struct ApiRouteEntry {
@@ -66,6 +70,10 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"POST", "/v1/images/generations", ApiRoute::ImagesGenerations},
     {"POST", "/v1/audio/transcriptions", ApiRoute::AudioTranscriptions},
     {"POST", "/v1/rerank", ApiRoute::Rerank},
+    {"GET", "/api/animations", ApiRoute::Animations},
+    {"POST", "/api/animations", ApiRoute::AnimationsUpload},
+    {"DELETE", "/api/animations", ApiRoute::AnimationsDelete},
+    {"GET", "/api/animations/file", ApiRoute::AnimationsFile},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

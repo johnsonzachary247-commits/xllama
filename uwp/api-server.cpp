@@ -40,6 +40,7 @@
     #include "xllama/api_transcription.h"
     #include "xllama/app_settings.h"
     #include "xllama/asr.h"
+    #include "xllama/atomic_file.h"
     #include "xllama/audio_pcm.h"
     #include "xllama/chat_prompt.h"
     #include "xllama/compute_admission.h"
@@ -49,6 +50,7 @@
     #include "xllama/model_provision.h"
     #include "xllama/model_recommendation.h"
     #include "xllama/multipart.h"
+    #include "xllama/nyx_animations.h"
     #include "xllama/path_utils.h"
     #include "xllama/personalize.h"
     #include "xllama/platform.h"
@@ -172,6 +174,7 @@ int listen_port() {
 struct HttpRequest {
     std::string method;
     std::string path;
+    std::string query;        // after the '?', as sent; the animations routes read `name`
     std::string content_type; // as sent; multipart routes read their boundary from it
     std::string body;
     bool has_origin = false; // a browser's Origin header (#968)
@@ -205,7 +208,9 @@ HttpRequest read_request(StreamSocket const& socket) {
         const auto now = clock::now();
         if (now >= deadline)
             return -1;
-        auto op = reader.LoadAsync(4096);
+        // 64 KiB a load: an animation upload runs to 32 MiB (nyx_animations.h),
+        // which at 4 KiB a load is 8192 round trips inside the body deadline.
+        auto op = reader.LoadAsync(65536);
         if (op.wait_for(std::chrono::duration_cast<winrt::Windows::Foundation::TimeSpan>(
                 deadline - now)) != winrt::Windows::Foundation::AsyncStatus::Completed) {
             req.pending = op;
@@ -231,21 +236,39 @@ HttpRequest read_request(StreamSocket const& socket) {
         if (got == 0)
             break;
     }
-    const ::xllama::HttpHead head = ::xllama::parse_http_head(data);
+    // The head is parsed against the largest body any route takes, the
+    // animation upload's 32 MiB; the route's own cap is applied just below,
+    // before a body byte is read, so every other route still refuses a body
+    // over kHttpMaxBody with the same 413 the parser gave before.
+    const ::xllama::HttpHead head =
+        ::xllama::parse_http_head(data, ::xllama::kNyxAnimationMaxBytes);
     if (head.status != 0) {
         req.status = head.status;
         req.error = head.error;
         return req;
     }
+    const bool animation_upload =
+        ::xllama::resolve_api_route(head.method, head.path) ==
+        ::xllama::ApiRoute::AnimationsUpload;
+    if (head.content_length > ::xllama::kHttpMaxBody && !animation_upload) {
+        req.status = 413;
+        req.error = "request body too large";
+        return req;
+    }
     req.method = head.method;
     req.path = head.path;
+    req.query = head.query;
     req.has_origin = head.has_origin;
     req.origin = head.origin;
     req.has_authorization = head.has_authorization;
     req.authorization = head.authorization;
     req.content_type = head.content_type;
 
-    const auto body_deadline = clock::now() + ::xllama::kHttpBodyDeadline;
+    // An upload is up to four framing-cap bodies, so it gets four deadlines:
+    // at the ~5 Mbit/s floor kHttpBodyDeadline assumes, 32 MiB needs ~54 s.
+    const auto body_deadline =
+        clock::now() + (animation_upload ? 4 * ::xllama::kHttpBodyDeadline
+                                         : ::xllama::kHttpBodyDeadline);
     while (data.size() - head.body_start < head.content_length) {
         const int64_t got = load(body_deadline);
         if (got < 0)
@@ -274,6 +297,18 @@ void write_raw(StreamSocket const& socket, const std::string& out) {
 // Reply heads are xllama/http_framing.h (host-tested); this file only writes them.
 void write_response(StreamSocket const& socket, const char* status, const std::string& json) {
     write_raw(socket, ::xllama::http_json_response(status, json));
+}
+
+// write_raw as bytes, for a reply that is not text: WriteString would run the
+// payload through a UTF-8 conversion and corrupt a binary body.
+void write_raw_bytes(StreamSocket const& socket, const std::string& out) {
+    DataWriter writer(socket.OutputStream());
+    writer.WriteBytes(winrt::array_view<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(out.data()),
+        reinterpret_cast<const uint8_t*>(out.data() + out.size())));
+    writer.StoreAsync().get();
+    writer.FlushAsync().get();
+    writer.DetachStream();
 }
 
 // Every API 503 busy: the body as before, plus Retry-After (#1168). The
@@ -2733,6 +2768,201 @@ void handle_delete(StreamSocket const& socket, const std::string& body) {
                                        : ollama_error_json(reply.error));
 }
 
+// ---------------------------------------------------------------------------
+// Nyx animations (/api/animations, nyx_animations.h): the bundled starter
+// clips plus operator .vrma/.glb files in LocalState\animations\, so clips
+// can be added and removed from the LAN without a new package. The catalog
+// shape, the bundled list and the filename rule are the header's; this only
+// moves files. One mutex serializes the four routes against each other, so a
+// list never sees a half-renamed upload and a delete cannot race a download.
+// No compute permit or hub lock: these routes touch no session.
+// ---------------------------------------------------------------------------
+std::mutex g_animations_mtx;
+
+std::filesystem::path animations_dir() {
+    return local_root() / std::string(::xllama::kNyxAnimationsDir);
+}
+
+// LocalState\animations\, created on first use. False when it cannot be made
+// or something else already holds the name.
+bool ensure_animations_dir(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return std::filesystem::is_directory(dir, ec);
+}
+
+// The local rows of the catalog: regular files whose names the routes accept.
+// Anything else in the folder (a staging file, a note) is not a clip and is
+// left unlisted.
+std::vector<::xllama::NyxAnimationEntry> local_animation_entries(
+    const std::filesystem::path& dir) {
+    std::vector<::xllama::NyxAnimationEntry> entries;
+    std::error_code ec;
+    for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
+        std::error_code item_ec;
+        if (!item.is_regular_file(item_ec))
+            continue;
+        const std::string file = item.path().filename().string();
+        if (!::xllama::nyx_animation_filename(file))
+            continue;
+        const std::uint64_t bytes = item.file_size(item_ec);
+        if (item_ec)
+            continue;
+        entries.push_back(
+            {::xllama::nyx_animation_stem(file), file, bytes, "local"});
+    }
+    return entries;
+}
+
+// The validated `name` of an animations request, or empty after answering
+// 400. A bundled clip named without an extension gets its own message on the
+// delete route, where "not a file name" would read as a typo.
+std::string animation_request_file(StreamSocket const& socket, const HttpRequest& req,
+                                   bool deleting) {
+    const std::optional<std::string> name = ::xllama::nyx_animation_query_name(req.query);
+    if (!name) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("missing name query parameter, as "
+                                         "?name=<file.vrma|file.glb>"));
+        return {};
+    }
+    if (deleting && ::xllama::nyx_animation_is_bundled(*name)) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("'" + *name +
+                                         "' is a bundled animation and cannot be deleted; "
+                                         "only a local file can, named in full"));
+        return {};
+    }
+    const std::optional<std::string> file = ::xllama::nyx_animation_filename(*name);
+    if (!file) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("invalid animation file name '" + *name +
+                                         "': a bare file name of [A-Za-z0-9._-] ending "
+                                         ".vrma or .glb"));
+        return {};
+    }
+    return *file;
+}
+
+// GET /api/animations: bundled clips merged with LocalState\animations\.
+void handle_animations_list(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_animations_mtx);
+    const std::filesystem::path dir = animations_dir();
+    if (!ensure_animations_dir(dir)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not create LocalState\\animations"));
+        return;
+    }
+    write_response(socket, "200 OK",
+                   ::xllama::nyx_animations_catalog_json(local_animation_entries(dir)));
+}
+
+// POST /api/animations?name=<file>: the raw clip bytes as the body. An
+// existing file of the same name is replaced atomically; uploading a bundled
+// stem (wave.vrma) shadows the bundled clip until the file is deleted.
+void handle_animations_upload(StreamSocket const& socket, const HttpRequest& req) {
+    const std::string file = animation_request_file(socket, req, false);
+    if (file.empty())
+        return;
+    if (req.body.empty()) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("empty body: send the raw .vrma/.glb bytes"));
+        return;
+    }
+    if (req.body.size() > ::xllama::kNyxAnimationMaxBytes) {
+        // read_request already refused this with 413; keep the handler honest
+        // if the framing cap ever moves.
+        write_response(socket, "413 Payload Too Large",
+                       ollama_error_json("animation larger than 32 MiB"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_animations_mtx);
+    const std::filesystem::path dir = animations_dir();
+    if (!ensure_animations_dir(dir)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not create LocalState\\animations"));
+        return;
+    }
+    if (!::xllama::replace_file_bytes(dir / file, req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write animations\\" + file));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: uploaded animation " + file + " (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    write_response(socket, "200 OK",
+                   ::xllama::nyx_animation_ok_json(file, req.body.size()));
+}
+
+// DELETE /api/animations?name=<file>: remove one local clip. A bundled clip
+// is refused in animation_request_file; a local file shadowing one can go.
+void handle_animations_delete(StreamSocket const& socket, const HttpRequest& req) {
+    const std::string file = animation_request_file(socket, req, true);
+    if (file.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_animations_mtx);
+    const std::filesystem::path path = animations_dir() / file;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        write_response(socket, "404 Not Found",
+                       ollama_error_json("no local animation '" + file + "'"));
+        return;
+    }
+    const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+    if (ec || !std::filesystem::remove(path, ec)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not remove animations\\" + file));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: removed animation " + file + "\n");
+    write_response(socket, "200 OK", ::xllama::nyx_animation_ok_json(file, bytes));
+}
+
+// GET /api/animations/file?name=<file>: one local clip's raw bytes, for the
+// renderer and for tooling that round-trips a clip. Bundled clips have no
+// file here and are not served.
+void handle_animations_file(StreamSocket const& socket, const HttpRequest& req) {
+    const std::string file = animation_request_file(socket, req, false);
+    if (file.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_animations_mtx);
+    const std::filesystem::path path = animations_dir() / file;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        write_response(socket, "404 Not Found",
+                       ollama_error_json("no local animation '" + file + "'"));
+        return;
+    }
+    const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+    if (ec) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not read animations\\" + file));
+        return;
+    }
+    if (bytes > ::xllama::kNyxAnimationMaxBytes) {
+        write_response(socket, "413 Payload Too Large",
+                       ollama_error_json("animation larger than 32 MiB"));
+        return;
+    }
+    // Read by the wide path: path.string() would narrow LocalState through
+    // the ANSI code page. The file name itself is ASCII (the filename rule).
+    std::string body;
+    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+        char buf[65536];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+            body.append(buf, n);
+        std::fclose(f);
+    }
+    if (body.size() != bytes) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not read animations\\" + file));
+        return;
+    }
+    write_raw_bytes(socket,
+                    ::xllama::http_response("200 OK", "application/octet-stream", body));
+}
+
 // "200 OK" -> 200 for the activity record.
 int http_code(const char* status) {
     return std::atoi(status);
@@ -2879,6 +3109,27 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
 
         if (route == ::xllama::ApiRoute::Delete) {
             handle_delete(socket, req.body);
+            return;
+        }
+
+        // Nyx animation clips (nyx_animations.h). Like every route past the
+        // discovery set, these already passed the origin and token checks
+        // above: api_route_open names only discovery, so a new route is
+        // protected without a change there.
+        if (route == ::xllama::ApiRoute::Animations) {
+            handle_animations_list(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::AnimationsUpload) {
+            handle_animations_upload(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::AnimationsDelete) {
+            handle_animations_delete(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::AnimationsFile) {
+            handle_animations_file(socket, req);
             return;
         }
 

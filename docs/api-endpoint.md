@@ -269,6 +269,10 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `GET`     | `/api/catalog`             | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)).                           |
 | `POST`    | `/api/pull`                | Download a trusted chat, embedding, transcription or rerank model from the built-in model list (Ollama-style NDJSON progress), then load it (a transcription or rerank model loads per request).       |
 | `DELETE`  | `/api/delete`              | Remove a model trained on this console, `{"model":"<id>"}`; catalogue and override ids are refused ([Model removal](#model-removal-delete-apidelete)).                                                 |
+| `GET`     | `/api/animations`          | Nyx animation catalog: the bundled starter clips merged with the local `.vrma`/`.glb` files in `LocalState\animations\` ([Nyx animations](#nyx-animations-apianimations)).                               |
+| `POST`    | `/api/animations`          | Upload one local Nyx clip: `?name=<file.vrma\|file.glb>` with the raw file bytes as the body, at most 32 MiB ([Nyx animations](#nyx-animations-apianimations)).                                         |
+| `DELETE`  | `/api/animations`          | Remove one local Nyx clip, `?name=<file>`; a bundled clip cannot be deleted ([Nyx animations](#nyx-animations-apianimations)).                                                                            |
+| `GET`     | `/api/animations/file`     | One local Nyx clip's raw bytes, `?name=<file>`, as `application/octet-stream` ([Nyx animations](#nyx-animations-apianimations)).                                                                          |
 | `POST`    | `/v1/chat/completions`     | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                                         |
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
@@ -1523,6 +1527,81 @@ embeddings, documents cross the LAN as plain HTTP.
 curl -s http://<ip-xbox>:11434/v1/rerank \
   -H 'Content-Type: application/json' \
   -d '{"model":"rerank-bge-v2-m3","query":"what is a giant panda?","documents":["The giant panda is a bear endemic to China.","Pandas is a Python library."],"top_n":1}'
+```
+
+### Nyx animations (`/api/animations`)
+
+The Nyx companion plays animation clips by name. Twelve starter clips are
+bundled in the app — `idle`, `wave`, `celebrate`, `shy-sway`, `think`, `pose`,
+`slow-turn`, `dance`, `sit`, `walk`, `talk`, `look-around` — and more can be
+added and removed over the LAN without a new package: an uploaded `.vrma` or
+`.glb` file lands in `LocalState\animations\` and joins the catalog under its
+file stem (`backflip.vrma` is the clip `backflip`). A local file whose stem
+matches a bundled clip shadows it: the catalog then lists the local file in
+place of the bundled row, and deleting the file brings the bundled clip back.
+The catalog, the bundled list and the filename rule are
+`include/xllama/nyx_animations.h`, shared with the Nyx page so the brain
+prompt and this API name the same clips.
+
+These routes are not discovery: with `api-token.txt` set they need the token
+like every other protected route, and a foreign browser `Origin` is refused
+before any of them runs ([Browser origins](#browser-origins-api-originstxt),
+[API token](#api-token-api-tokentxt)). They take no compute permit and do not
+touch the resident session, so they answer while a chat turn is running.
+
+`GET /api/animations` returns the merged catalog. Bundled rows come first in
+prompt order, then local files sorted by file name; a bundled row has an
+empty `file` and zero `bytes`, because no file backs it. The folder is
+created if it does not exist yet.
+
+```json
+{"animations":[{"name":"idle","file":"","bytes":0,"source":"bundled"},{"name":"backflip","file":"backflip.vrma","bytes":1234,"source":"local"}]}
+```
+
+`POST /api/animations?name=<file>` uploads one clip: the body is the raw file
+bytes (no multipart, no JSON), at most **32 MiB** — a larger body is `413`,
+where every other route keeps the 8 MiB framing cap. The upload replaces a
+file of the same name atomically, and an empty body is `400`. Success is
+`200 {"ok":true,"name":"backflip","file":"backflip.vrma","bytes":1234}`.
+
+`DELETE /api/animations?name=<file>` removes one local file and answers the
+same body, with `bytes` the size the removed file had. Naming a bundled clip
+(`?name=wave`) is `400`: only a local file can be deleted, named in full, so
+`?name=wave.vrma` removes a local shadow of `wave` and nothing else. A name
+with no local file behind it is `404`.
+
+`GET /api/animations/file?name=<file>` serves one local file's raw bytes as
+`application/octet-stream`, for the renderer and for tooling that round-trips
+a clip. Bundled clips have no file and are not served; an absent name is
+`404`, and a file over 32 MiB (placed some other way) is `413`.
+
+The `name` value is a bare file name, percent-decoded and then checked: 1–128
+characters of `[A-Za-z0-9._-]`, no path separator, no `..`, no leading dot,
+and a `.vrma` or `.glb` extension in any case, kept as sent. Anything else —
+a missing `name`, a path, another extension — is `400 {"error":"…"}`. No
+accepted name can point outside `LocalState\animations\`. Files already in
+the folder whose names fail the rule are not listed.
+
+From a PC on the same LAN, with the console at `192.168.1.50` on the default
+port (add `-H "Authorization: Bearer <token>"` to each call when a token is
+set):
+
+```bash
+# List the catalog: bundled clips plus local files.
+curl -s http://192.168.1.50:11434/api/animations
+
+# Upload a .vrma clip, then a .glb clip. The body is the file itself.
+curl -s -X POST --data-binary @backflip.vrma \
+  'http://192.168.1.50:11434/api/animations?name=backflip.vrma'
+curl -s -X POST --data-binary @bow.glb \
+  'http://192.168.1.50:11434/api/animations?name=bow.glb'
+
+# Download a local clip's raw bytes.
+curl -s 'http://192.168.1.50:11434/api/animations/file?name=backflip.vrma' \
+  -o backflip.vrma
+
+# Remove a local clip. A bundled name (name=wave) is refused with 400.
+curl -s -X DELETE 'http://192.168.1.50:11434/api/animations?name=backflip.vrma'
 ```
 
 ## Concurrency
