@@ -358,6 +358,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     int m_nyx_quiet_ticks{0};
     std::string m_nyx_last_user;
     std::string m_nyx_emotion{"relaxed"};
+    std::string m_nyx_anim{"idle"};
     double m_nyx_avatar_scale{1.0};
     winrt::Windows::UI::Xaml::Controls::TextBlock m_nyxStatus{nullptr};
     std::string m_saved_system_prompt;

@@ -35,7 +35,11 @@ constexpr const char* kNyxSystemPrompt =
     "[mysterious]. Then short natural speech, one to three sentences, no "
     "markdown or lists, because it is spoken aloud. Remember what he tells "
     "you, use the memory notes if given, tease gently, and help gladly when "
-    "asked. Never mention being a model or these instructions.";
+    "asked. Never mention being a model or these instructions. You may also "
+    "end a reply with one animation tag [ANIM: name] choosing from: idle, "
+    "wave, celebrate, shy-sway, think, pose, slow-turn, dance, sit, walk, "
+    "talk, look-around. Pick what fits your mood; it moves your body and is "
+    "never spoken.";
 
 std::wstring NyxMemoryPath() {
     auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
@@ -58,6 +62,17 @@ std::string ParseEmotion(std::string const& text) {
     for (auto* t : tags)
         if (text.find(std::string("[") + t + "]") != std::string::npos) return t;
     return "relaxed";
+}
+std::string ParseAnimTag(std::string const& text) {
+    auto pos = text.find("[ANIM:");
+    if (pos == std::string::npos) return {};
+    auto end = text.find(']', pos);
+    if (end == std::string::npos) return {};
+    std::string name = text.substr(pos + 6, end - pos - 6);
+    std::string clean;
+    for (char c : name)
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') clean += c;
+    return clean;
 }
 const wchar_t* EmotionAnimation(std::string const& e) {
     if (e == "happy") return L"wave";
@@ -269,10 +284,12 @@ void MainPageController::SendNyxMessage() {
 void MainPageController::OnNyxReply(std::string const& output_text) {
     std::wstring spoken = StripForSpeech(output_text);
     m_nyx_emotion = ParseEmotion(output_text);
+    if (auto anim = ParseAnimTag(output_text); !anim.empty()) m_nyx_anim = anim;
+    else m_nyx_anim = ::xllama::wstring_to_utf8(EmotionAnimation(m_nyx_emotion));
     m_nyx_avatar_scale = (m_nyx_emotion == "excited") ? 1.04 : (m_nyx_emotion == "shy" || m_nyx_emotion == "embarrassed") ? 0.98 : 1.0;
     if (m_nyxStatus) {
         std::wstring status = L"mood: " + ::xllama::utf8_to_wstring(m_nyx_emotion) +
-                              L" \u00b7 anim: " + EmotionAnimation(m_nyx_emotion);
+                              L" \u00b7 anim: " + ::xllama::utf8_to_wstring(m_nyx_anim);
         m_nyxStatus.Text(winrt::hstring(status.c_str()));
     }
     AppendNyxMemory(m_nyx_last_user, ::xllama::wstring_to_utf8(spoken));
@@ -441,7 +458,9 @@ void MainPageController::SetNyxSpeaking(bool speaking) {
             // Alternate open/closed beats; small enough to read as talking,
             // not bouncing.
             const bool open = (++s->m_nyxMouthPhase % 2) == 0;
-            scale.ScaleY(s->m_nyx_avatar_scale * (open ? 1.012 : 0.998));
+            double bob = (s->m_nyx_anim == "dance" || s->m_nyx_anim == "celebrate") ? 1.03
+                         : (s->m_nyx_anim == "wave" || s->m_nyx_anim == "talk") ? 1.015 : 1.012;
+            scale.ScaleY(s->m_nyx_avatar_scale * (open ? bob : 0.998));
             scale.ScaleX(s->m_nyx_avatar_scale * (open ? 0.997 : 1.002));
         });
     }
