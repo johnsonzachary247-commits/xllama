@@ -17,11 +17,27 @@
   #panel .row.sel { background:#5b2ea6; }
   #panel .row .st { float:right; color:#ffb3d1; }
   #panel .hint { font-size:13px; color:#b9a8d9; margin-top:12px; }
+  /* Modeled on Zach's PC companion (nyx-companion-multi.html): camera tabs
+     across the top, icon rail down the right, sleek purple glass. */
+  #tabs { position:absolute; top:14px; left:50%; transform:translateX(-50%);
+          display:flex; gap:6px; z-index:5; }
+  #tabs .tab { padding:7px 18px; border-radius:999px; cursor:pointer;
+          background:rgba(24,12,44,.72); color:#c9a7ff; font:600 15px sans-serif;
+          letter-spacing:2px; border:1px solid rgba(201,167,255,.35); }
+  #tabs .tab.sel { background:#5b2ea6; color:#fff; }
+  #rail { position:absolute; right:14px; top:50%; transform:translateY(-50%);
+          display:flex; flex-direction:column; gap:8px; z-index:5; }
+  #rail .ric { width:46px; height:46px; border-radius:14px; cursor:pointer;
+          background:rgba(24,12,44,.72); color:#f3eaff; font:20px sans-serif;
+          display:flex; align-items:center; justify-content:center;
+          border:1px solid rgba(201,167,255,.35); }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="dbg"></div>
+<div id="tabs"></div>
+<div id="rail"></div>
 <div id="panel"></div>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
@@ -98,6 +114,20 @@
   var blinkPhase = -1;
   var turnUntil = 0;         // slow-turn procedural rotation end time
   var morphs = [];           // {mesh, blink:[idx], mouth:[idx], joy:[idx]}
+  var frameH = 1.6, frameDist = 3, camMode = 'FREE';
+  // Camera tabs from Zach's PC companion: FREE full body, INTIMATE face/
+  // upper, NEAR closer full, ROOM pulled back.
+  var CAMS = { FREE:[1,.55,.52], INTIMATE:[.42,.80,.76], NEAR:[.68,.58,.54], ROOM:[1.55,.60,.50] };
+  function applyCamera(name) {
+    camMode = CAMS[name] ? name : 'FREE';
+    var c = CAMS[camMode];
+    camera.position.set(0, frameH * c[1], frameDist * c[0]);
+    camera.lookAt(0, frameH * c[2], 0);
+    var tabs = document.getElementById('tabs');
+    if (tabs) for (var i = 0; i < tabs.children.length; i++)
+      tabs.children[i].className = 'tab' + (tabs.children[i].textContent === camMode ? ' sel' : '');
+  }
+  window.nyxCamera = function (name) { applyCamera(String(name || 'FREE')); };
   var springs = [];          // secondary bones (hair/bust/skirt) w/ spring state
   var hipsBone = null, prevHips = null;
   var clock = new THREE.Clock();
@@ -178,9 +208,10 @@
     root.position.z -= center.z;
     root.position.y -= box.min.y;
     var h = Math.max(size.y, 0.5);
-    var dist = (h * 0.62) / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
-    camera.position.set(0, h * 0.55, dist);
-    camera.lookAt(0, h * 0.52, 0);
+    frameH = h;
+    frameDist = (h * 0.62) / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    applyCamera(camMode);
+    var dist = frameDist;
     dbg('height:' + h.toFixed(2) + ' dist:' + dist.toFixed(2));
   }
 
@@ -585,6 +616,18 @@
     });
     html += '<div class="row" data-kind="anim" data-name="idle">Stop (idle)' +
       '<span class="st">stop</span></div>';
+    html += '<h3>Camera</h3>';
+    ['FREE','INTIMATE','NEAR','ROOM'].forEach(function (n) {
+      html += '<div class="row" data-kind="cam" data-name="' + n + '">' + n +
+        '<span class="st">' + (camMode === n ? 'on' : '') + '</span></div>';
+    });
+    html += '<h3>Colors</h3>';
+    [['Purple',0x120a20],['Midnight',0x060a18],['Wine',0x1d0714],['Teal',0x04161a]].forEach(function (c) {
+      html += '<div class="row" data-kind="color" data-name="' + c[1] + '">' + c[0] +
+        '<span class="st">set</span></div>';
+    });
+    html += '<div class="row" data-kind="reset" data-name="reset">Reset camera + pose' +
+      '<span class="st">reset</span></div>';
     html += '<div class="hint">Left stick: cursor · A: select · B: close · Y: panel</div>';
     panelEl.innerHTML = html;
     var rows = panelEl.getElementsByClassName('row');
@@ -599,6 +642,12 @@
     if (kind === 'group') {
       outfit[name] = outfit[name] === false ? true : false;
       applyOutfit(); saveOutfit(); buildPanel();
+    } else if (kind === 'cam') { applyCamera(name); buildPanel(); }
+    else if (kind === 'color') {
+      renderer.setClearColor(parseInt(name, 10), 1);
+      scene.fog.color.setHex(parseInt(name, 10));
+    } else if (kind === 'reset') {
+      applyCamera('FREE'); if (model) model.rotation.y = 0; play('idle'); buildPanel();
     } else play(name);
   }
   window.nyxPanel = function () {
@@ -655,6 +704,24 @@
     if (model) { applyOutfit(); clearInterval(outfitTimer); }
   }, 500);
 
+  // Camera tabs + right icon rail, modeled on the PC companion app.
+  (function buildChrome() {
+    var tabs = document.getElementById('tabs');
+    ['FREE','INTIMATE','NEAR','ROOM'].forEach(function (n) {
+      var t = document.createElement('div');
+      t.className = 'tab' + (n === camMode ? ' sel' : ''); t.textContent = n;
+      t.onclick = function () { applyCamera(n); };
+      tabs.appendChild(t);
+    });
+    var rail = document.getElementById('rail');
+    [['\uD83D\uDC57','Outfit'],['\uD83C\uDFAC','Animations'],['\uD83D\uDCF7','Camera'],
+     ['\uD83C\uDFA8','Colors'],['\u21BA','Reset']].forEach(function (r) {
+      var b = document.createElement('div');
+      b.className = 'ric'; b.textContent = r[0]; b.title = r[1];
+      b.onclick = function () { if (!panelOpen) window.nyxPanel(); };
+      rail.appendChild(b);
+    });
+  })();
   tick();
 })();
 </script>

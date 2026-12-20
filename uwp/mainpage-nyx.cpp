@@ -263,14 +263,6 @@ bool ReadWholeFile(std::filesystem::path const& file, std::vector<std::uint8_t>&
     return static_cast<bool>(in);
 }
 
-const wchar_t* NyxRendererContentType(std::string const& name) {
-    if (name.size() > 5 && name.substr(name.size() - 5) == ".html")
-        return L"text/html";
-    if (name.size() > 3 && name.substr(name.size() - 3) == ".js")
-        return L"text/javascript";
-    return L"application/octet-stream"; // .glb
-}
-
 // Serves the 3D stage files to the legacy WebView. Every resource the page
 // references (html, three.min.js, GLTFLoader.js, nyx-model.glb — script
 // tags and the GLB XMLHttpRequest alike) comes through here instead of
@@ -316,7 +308,6 @@ struct NyxRendererResolver
                 .c_str());
         using namespace winrt::Windows::Storage::Streams;
         InMemoryRandomAccessStream stream;
-        stream.ContentType(NyxRendererContentType(name));
         DataWriter writer(stream);
         writer.WriteBytes(bytes);
         writer.StoreAsync().get();
