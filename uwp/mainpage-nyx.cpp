@@ -413,7 +413,7 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxWebView.DefaultBackgroundColor({255, 18, 10, 32});
     m_nyxWebView.HorizontalAlignment(HorizontalAlignment::Stretch);
     m_nyxWebView.VerticalAlignment(VerticalAlignment::Stretch);
-    m_nyxWebView.IsTabStop(false);  // panel mode focuses it explicitly
+    // WebView is not a Control (no IsTabStop); panel mode focuses it explicitly.
     Grid::SetColumn(m_nyxWebView, 0);
     stage.Children().Append(m_nyxWebView);
 
@@ -422,7 +422,6 @@ void MainPageController::BuildNyxOverlay() {
     // she stays full-screen center stage until summoned from the panel.
     m_nyxPhoneView = winrt::Windows::UI::Xaml::Controls::WebView();
     m_nyxPhoneView.Visibility(Visibility::Collapsed);
-    m_nyxPhoneView.IsTabStop(false);
     m_nyxPhoneView.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
     Grid::SetColumn(m_nyxPhoneView, 1);
     stage.Children().Append(m_nyxPhoneView);
@@ -1187,7 +1186,7 @@ void MainPageController::OpenNyxPhone() {
     if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) {
         m_nyxPhoneView.Navigate(
             winrt::Windows::Foundation::Uri(winrt::hstring(::xllama::utf8_to_wstring(url).c_str())));
-        m_nyxCaption.Text(L"Phone spot open. B closes it.");
+        m_nyxCaption.Text(L"Phone spot open. B closes it; reopen to retry if it fails to start.");
     } else {
         m_nyxPhoneView.NavigateToString(
             L"<html><body style='background:#180c2c;color:#f3eaff;font-family:sans-serif;"
