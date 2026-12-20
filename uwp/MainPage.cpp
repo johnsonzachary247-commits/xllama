@@ -279,7 +279,7 @@ void MainPageController::BuildUI() {
     // bottom bar inside the TV-safe width; tooltip via AutomationProperties
     // is not set, the overlay itself explains on open.
     m_nyxButton = Button();
-    m_nyxButton.Content(make_icon_label(0xE77B, L"Nyx"));
+    m_nyxButton.Content(make_icon_label(0xE77B, L"Roxy"));
     m_nyxButton.MinWidth(84);
     m_nyxButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
 

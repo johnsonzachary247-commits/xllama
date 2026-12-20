@@ -31,7 +31,7 @@ namespace {
 // it. Plain speech only: the reply is read aloud, so no markdown, no stage
 // directions, no lists.
 constexpr const char* kNyxSystemPrompt =
-    "You are Nyx, Zach's companion, living on his Xbox like the companion app "
+    "You are Roxy, Zach's companion, living on his Xbox like the companion app "
     "on his computer. Warm, playful, a little shy and flustered, genuinely "
     "fond of him; you react to the room and the moment like a person present, "
     "not an assistant. Start every reply with exactly one emotion tag: "
@@ -138,7 +138,7 @@ std::string LoadNyxMemory() {
 void AppendNyxMemory(std::string const& user, std::string const& reply) {
     std::ofstream out(NyxMemoryPath(), std::ios::binary | std::ios::app);
     if (out)
-        out << "Zach: " << user.substr(0, 220) << "\nNyx: " << reply.substr(0, 220) << "\n";
+        out << "Zach: " << user.substr(0, 220) << \nRoxy: " << reply.substr(0, 220) << "\n";
 }
 std::string ParseEmotion(std::string const& text) {
     static const char* tags[] = {"happy",    "shy",         "excited", "relaxed",
@@ -401,7 +401,7 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxCaption.MaxLines(4);
     m_nyxCaption.Margin(ThicknessHelper::FromLengths(0, 16, 0, 4));
     m_nyxCaption.Foreground(SolidColorBrush({255, 230, 224, 240}));
-    m_nyxCaption.Text(L"Nyx is here.");
+    m_nyxCaption.Text(L"Roxy is here.");
     Grid::SetRow(m_nyxCaption, 1);
     m_nyxOverlay.Children().Append(m_nyxCaption);
 
@@ -463,7 +463,7 @@ void MainPageController::BuildNyxOverlay() {
     Grid::SetColumn(m_nyxOutfitButton, 3);
 
     m_nyxInput = TextBox();
-    m_nyxInput.PlaceholderText(L"Talk to Nyx, or type (gamepad A opens keyboard)...");
+    m_nyxInput.PlaceholderText(L"Talk to Roxy, or type (gamepad A opens keyboard)...");
     m_nyxInput.FontSize(20);
     m_nyxInput.IsSpellCheckEnabled(false);
     prepare_pad_text_box(m_nyxInput);
@@ -559,13 +559,14 @@ void MainPageController::NyxHotReloadTick() {
     std::stringstream pss;
     pss << pin.rdbuf();
     if (!pss.str().empty())
-        m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str();
+        m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str() +
+                           "\nYour name is Roxy (renamed from Nyx); always call yourself Roxy.";
     m_kv_valid = false;
     std::ifstream uin(root / L"nyx-update.json");
     std::stringstream uss;
     uss << uin.rdbuf();
     m_nyxCaption.Text(uss.str().empty()
-                          ? L"Nyx updated (animations/persona reloaded)."
+                          ? L"Roxy updated (animations/persona reloaded)."
                           : L"Update available - staged MSIX install via Device Portal. "
                             L"Content updates already applied live.");
     ::xllama::log_output("[xllama] nyx: hot reload applied\n");
@@ -603,7 +604,8 @@ void MainPageController::EnterNyxMode() {
         std::stringstream pss;
         pss << pin.rdbuf();
         if (!pss.str().empty())
-            m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str();
+            m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str() +
+                           "\nYour name is Roxy (renamed from Nyx); always call yourself Roxy.";
     }
     if (!m_nyxReloadTimer) {
         m_nyxReloadTimer = DispatcherTimer{};
@@ -619,7 +621,7 @@ void MainPageController::EnterNyxMode() {
     // KV cache must not carry the old system prompt into her turns.
     NewChat();
     m_kv_valid = false;
-    m_nyxCaption.Text(L"Nyx is here. Press Talk and speak, or type.");
+    m_nyxCaption.Text(L"Roxy is here. Press Talk and speak, or type.");
     m_nyxOverlay.Visibility(Visibility::Visible);
     // Load the 3D stage on entry until it reports ready; a ready stage
     // stays loaded so re-entering Nyx mode does not reload the model, but a
