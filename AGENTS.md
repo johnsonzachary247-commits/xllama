@@ -305,6 +305,7 @@ Load-bearing headers agents usually touch:
 | `api_ollama.h`                       | Native Ollama `/api/chat` and `/api/generate` checked and translated into the chat request   |
 | `api_delete.h`                       | DELETE /api/delete (trained); list and remove LocalState `models\` downloads                 |
 | `nyx_animations.h`                   | Nyx clips: bundled starter list, LocalState `animations\` filename rule, catalog JSON        |
+| `nyx_voice.h`                        | Nyx neural voice frontend: sentence chunks, lexicon G2P, Kokoro token ids and style row (docs/nyx-voice.md)                                       |
 | `nyx_hot_update.h`                   | Nyx hot updates: reload/persona/update-notice files and caps, notice check, status JSON        |
 | `session_residency.h`                | Who holds the resident session; what an Ollama `keep_alive` may do (the app keeps its model) |
 | `sse.h`                              | SSE and chunked framing; one terminal write per stream (error, `[DONE]`)                     |
