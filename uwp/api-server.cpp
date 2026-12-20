@@ -19,6 +19,7 @@
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Networking.Sockets.h>
 #include <winrt/Windows.System.Threading.h>
+#include <bcrypt.h>
 // clang-format on
 
     #include "inference-bridge.h"
@@ -52,6 +53,7 @@
     #include "xllama/model_recommendation.h"
     #include "xllama/multipart.h"
     #include "xllama/nyx_animations.h"
+    #include "xllama/nyx_brain.h"
     #include "xllama/nyx_hot_update.h"
     #include "xllama/nyx_model.h"
     #include "xllama/nyx_voice.h"
@@ -78,6 +80,8 @@
     #include "xllama/utf8_utils.h"
 
     #include <algorithm>
+    #include <array>
+    #include <fstream>
     #include <cctype>
     #include <charconv>
     #include <chrono>
@@ -3279,6 +3283,206 @@ void handle_nyx_model_upload_page(StreamSocket const& socket) {
                                                     ::xllama::nyx_custom_model_upload_page()));
 }
 
+
+// Roxy brain (/api/nyx/brain, nyx_brain.h): catalogue LFM2-2.6B GGUF
+// pushed from a PC in 8 MiB chunks into LocalState\models\lfm2-2.6b\,
+// for when the console-side download fails. Chunks append to a .part
+// file at an exact offset (resume = ask GET for part_bytes); finalize
+// verifies size, GGUF magic and the catalogue SHA-256 pin, then
+// promotes. Nothing here touches persona or other LocalState.
+std::filesystem::path brain_dir() {
+    return local_root() / "models" / std::string(::xllama::kNyxBrainId);
+}
+
+std::uint64_t brain_file_bytes(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec))
+        return 0;
+    const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+    return ec ? 0 : bytes;
+}
+
+std::string brain_sha256_hex(const std::filesystem::path& path) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::string out;
+    do {
+        if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0)
+            break;
+        DWORD object_len = 0;
+        DWORD result_len = 0;
+        if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&object_len),
+                              sizeof(object_len), &result_len, 0) != 0)
+            break;
+        std::vector<UCHAR> object(object_len);
+        if (BCryptCreateHash(alg, &hash, object.data(), object_len, nullptr, 0, 0) != 0)
+            break;
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            break;
+        std::array<char, 256 * 1024> buf{};
+        bool ok = true;
+        while (in) {
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            const std::streamsize got = in.gcount();
+            if (got > 0 &&
+                BCryptHashData(hash, reinterpret_cast<PUCHAR>(buf.data()),
+                               static_cast<ULONG>(got), 0) != 0) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok || in.bad())
+            break;
+        std::array<UCHAR, 32> digest{};
+        if (BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) != 0)
+            break;
+        static constexpr char hex[] = "0123456789abcdef";
+        for (UCHAR b : digest) {
+            out.push_back(hex[b >> 4]);
+            out.push_back(hex[b & 0x0f]);
+        }
+    } while (false);
+    if (hash)
+        BCryptDestroyHash(hash);
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+    return out;
+}
+
+void write_brain_status(StreamSocket const& socket, const char* status = "200 OK") {
+    const std::uint64_t bytes =
+        brain_file_bytes(brain_dir() / std::string(::xllama::kNyxBrainFile));
+    const std::uint64_t part =
+        brain_file_bytes(brain_dir() / std::string(::xllama::kNyxBrainPartFile));
+    write_response(socket, status,
+                   ::xllama::nyx_brain_status_json(bytes == ::xllama::kNyxBrainBytes, bytes,
+                                                   part));
+}
+
+void handle_nyx_brain_get(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    write_brain_status(socket);
+}
+
+void handle_nyx_brain_chunk(StreamSocket const& socket, const HttpRequest& req) {
+    const auto offset = ::xllama::nyx_brain_query_offset(req.query);
+    if (!offset) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("chunk needs ?offset=<bytes already sent>"));
+        return;
+    }
+    if (req.body.empty() || req.body.size() > ::xllama::kNyxBrainChunkMaxBytes ||
+        *offset + req.body.size() > ::xllama::kNyxBrainBytes) {
+        write_response(socket, "413 Payload Too Large",
+                       ollama_error_json("chunk empty, over 8 MiB, or past the brain size"));
+        return;
+    }
+    if (*offset == 0 && req.body.compare(0, 4, "GGUF") != 0) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("not a GGUF: missing GGUF magic"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::error_code ec;
+    std::filesystem::create_directories(brain_dir(), ec);
+    const std::filesystem::path part = brain_dir() / std::string(::xllama::kNyxBrainPartFile);
+    const std::uint64_t have = brain_file_bytes(part);
+    if (*offset != have && !(*offset == 0 && have > 0)) {
+        write_response(socket, "409 Conflict",
+                       ollama_error_json("offset mismatch: Xbox holds " +
+                                         std::to_string(have) + " part bytes"));
+        return;
+    }
+    std::ofstream out(part, std::ios::binary | (*offset == 0 ? std::ios::trunc : std::ios::app));
+    if (!out) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not open the brain .part file"));
+        return;
+    }
+    out.write(req.body.data(), static_cast<std::streamsize>(req.body.size()));
+    out.flush();
+    if (!out) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write the brain chunk (storage full?)"));
+        return;
+    }
+    out.close();
+    write_brain_status(socket);
+}
+
+void handle_nyx_brain_license(StreamSocket const& socket, const HttpRequest& req) {
+    if (req.body.size() != ::xllama::kNyxBrainLicenseBytes) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("LICENSE must be the catalogue file, 10644 bytes"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::error_code ec;
+    std::filesystem::create_directories(brain_dir(), ec);
+    const std::filesystem::path tmp = brain_dir() / "LICENSE.part";
+    if (!::xllama::replace_file_bytes(tmp, req.body) ||
+        brain_sha256_hex(tmp) != ::xllama::kNyxBrainLicenseSha256) {
+        std::filesystem::remove(tmp, ec);
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("LICENSE SHA-256 does not match the catalogue pin"));
+        return;
+    }
+    std::filesystem::rename(tmp, brain_dir() / std::string(::xllama::kNyxBrainLicenseFile), ec);
+    if (ec) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not store LICENSE"));
+        return;
+    }
+    write_brain_status(socket);
+}
+
+void handle_nyx_brain_finalize(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    const std::filesystem::path part = brain_dir() / std::string(::xllama::kNyxBrainPartFile);
+    const std::uint64_t have = brain_file_bytes(part);
+    if (have != ::xllama::kNyxBrainBytes) {
+        write_response(socket, "409 Conflict",
+                       ollama_error_json("brain incomplete: " + std::to_string(have) + " of " +
+                                         std::to_string(::xllama::kNyxBrainBytes) + " bytes"));
+        return;
+    }
+    {
+        std::ifstream in(part, std::ios::binary);
+        std::array<char, 4> magic{};
+        in.read(magic.data(), 4);
+        if (!in || std::string_view(magic.data(), 4) != "GGUF") {
+            write_response(socket, "400 Bad Request",
+                           ollama_error_json("not a GGUF: missing GGUF magic"));
+            return;
+        }
+    }
+    if (brain_sha256_hex(part) != ::xllama::kNyxBrainSha256) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("brain SHA-256 does not match the catalogue pin; "
+                                         "restart the upload from offset 0"));
+        return;
+    }
+    std::error_code ec;
+    const std::filesystem::path dest = brain_dir() / std::string(::xllama::kNyxBrainFile);
+    std::filesystem::remove(dest, ec);
+    std::filesystem::rename(part, dest, ec);
+    if (ec) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not promote the brain file"));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: brain lfm2-2.6b installed via LAN upload\n");
+    if (!touch_nyx_reload_or_500(socket, "brain installed"))
+        return;
+    write_brain_status(socket);
+}
+
+void handle_nyx_brain_upload_page(StreamSocket const& socket) {
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/html; charset=utf-8",
+                                                    ::xllama::nyx_brain_upload_page()));
+}
+
 // GET /api/nyx/status: the hot-update state in one reply (nyx_hot_update.h).
 // Read-only: it creates nothing, so a status poll on a fresh install leaves
 // LocalState as it found it.
@@ -3362,6 +3566,16 @@ void handle_nyx_status(StreamSocket const& socket) {
             ::xllama::nyx_custom_model_status_json(
                 custom, bytes, custom ? custom_model_name_locked() : std::string());
         json.insert(json.size() - 1, model);
+    }
+    {
+        const std::uint64_t bytes =
+            brain_file_bytes(brain_dir() / std::string(::xllama::kNyxBrainFile));
+        const std::uint64_t part =
+            brain_file_bytes(brain_dir() / std::string(::xllama::kNyxBrainPartFile));
+        const std::string brain =
+            ",\"brain\":" +
+            ::xllama::nyx_brain_status_json(bytes == ::xllama::kNyxBrainBytes, bytes, part);
+        json.insert(json.size() - 1, brain);
     }
     write_response(socket, "200 OK", json);
 }
@@ -3824,6 +4038,26 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxModelUpload) {
             handle_nyx_model_upload_page(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxBrain) {
+            handle_nyx_brain_get(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxBrainChunk) {
+            handle_nyx_brain_chunk(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxBrainLicense) {
+            handle_nyx_brain_license(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxBrainFinalize) {
+            handle_nyx_brain_finalize(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxBrainUpload) {
+            handle_nyx_brain_upload_page(socket);
             return;
         }
 

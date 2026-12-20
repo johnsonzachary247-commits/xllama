@@ -95,6 +95,7 @@ add_executable(xllama-tests
     test_nyx_animations.cpp
     test_nyx_voice.cpp
     test_nyx_model.cpp
+    test_nyx_brain.cpp
     test_sse.cpp
     test_stop_filter.cpp
     test_tool_proposal.cpp

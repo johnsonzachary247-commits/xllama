@@ -665,13 +665,21 @@ void MainPageController::NyxHotReloadTick() {
         return;
     if (!m_nyx3d_ready && m_nyxWebView)
         NyxPollReadyAsync();
-    // Brain download landing mid-session: switch to Qwen3-4B as soon as
-    // the file exists, not only on next entry.
-    if (m_model_filename != L"qwen3-4b-uncensored") {
+    // Brain landing mid-session (download or LAN upload): switch to the
+    // owner's chosen LFM2-2.6B as soon as the file exists, not only on
+    // next entry; Qwen3-4B only when LFM2 is absent.
+    if (m_model_filename != L"lfm2-2.6b") {
         std::error_code ec;
-        auto gguf = NyxAnimationsDir().parent_path() / L"models" / L"qwen3-4b-uncensored" /
-                    L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
-        if (std::filesystem::exists(gguf, ec)) {
+        auto root = NyxAnimationsDir().parent_path() / L"models";
+        auto lfm = root / L"lfm2-2.6b" / L"LFM2-2.6B-Q4_K_M.gguf";
+        auto qwen = root / L"qwen3-4b-uncensored" / L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
+        if (std::filesystem::exists(lfm, ec)) {
+            ::xllama::log_output("[xllama] nyx: brain landed -> lfm2-2.6b\n");
+            SelectModel(L"lfm2-2.6b");
+            m_kv_valid = false;
+            m_nyxCaption.Text(L"New brain loaded.");
+        } else if (m_model_filename != L"qwen3-4b-uncensored" &&
+                   std::filesystem::exists(qwen, ec)) {
             ::xllama::log_output("[xllama] nyx: brain download landed -> qwen3-4b-uncensored\n");
             SelectModel(L"qwen3-4b-uncensored");
             m_kv_valid = false;
@@ -722,14 +730,19 @@ void MainPageController::EnterNyxMode() {
         ShowModelChoiceAsync();
         return;
     }
-    // Nyx brain: Qwen3-4B Uncensored when downloaded (catalogue entry
-    // qwen3-4b-uncensored, n_ctx 4096, no-think via model_is_qwen3);
-    // otherwise keep the current model (bundled LFM2.5-1.2B fallback).
-    if (m_model_filename != L"qwen3-4b-uncensored") {
+    // Nyx brain: owner's chosen LFM2-2.6B when present (catalogue entry
+    // lfm2-2.6b, GPU quality); Qwen3-4B Uncensored only when LFM2 is
+    // absent; otherwise keep the current model (bundled fallback).
+    if (m_model_filename != L"lfm2-2.6b") {
         std::error_code ec;
-        auto gguf = NyxAnimationsDir().parent_path() / L"models" / L"qwen3-4b-uncensored" /
-                    L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
-        if (std::filesystem::exists(gguf, ec)) {
+        auto root = NyxAnimationsDir().parent_path() / L"models";
+        auto lfm = root / L"lfm2-2.6b" / L"LFM2-2.6B-Q4_K_M.gguf";
+        auto qwen = root / L"qwen3-4b-uncensored" / L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
+        if (std::filesystem::exists(lfm, ec)) {
+            ::xllama::log_output("[xllama] nyx: brain -> lfm2-2.6b\n");
+            SelectModel(L"lfm2-2.6b");
+        } else if (m_model_filename != L"qwen3-4b-uncensored" &&
+                   std::filesystem::exists(qwen, ec)) {
             ::xllama::log_output("[xllama] nyx: brain -> qwen3-4b-uncensored\n");
             SelectModel(L"qwen3-4b-uncensored");
         }

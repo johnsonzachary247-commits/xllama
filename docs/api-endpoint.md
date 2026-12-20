@@ -286,6 +286,11 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `PUT`     | `/api/nyx/model`           | Upload a rigged `.glb` character model (`?name=<file.glb>`, raw bytes, at most 64 MiB, validated); replaces Roxy and hot-reloads ([Nyx hot updates](#nyx-hot-updates-apinyx)).                         |
 | `DELETE`  | `/api/nyx/model`           | Remove the custom model and revert to the built-in Roxy ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                                  |
 | `GET`     | `/api/nyx/model/upload`    | Browser upload page for a custom `.glb` model, with progress and revert ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                  |
+| `GET`     | `/api/nyx/brain`           | Roxy LFM2-2.6B brain state: `installed`, `bytes`, `part_bytes`, `total_bytes` ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                 |
+| `PUT`     | `/api/nyx/brain/chunk`     | Append one ≤8 MiB GGUF chunk at `?offset=<part bytes>` (409 on mismatch; offset 0 restarts) ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                  |
+| `PUT`     | `/api/nyx/brain/license`   | Store the catalogue `LICENSE` beside the brain (size + SHA-256 checked) ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                       |
+| `POST`    | `/api/nyx/brain/finalize`  | Verify size, GGUF magic and catalogue SHA-256, then promote the brain; catalogue reports installed ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                            |
+| `GET`     | `/api/nyx/brain/upload`    | Browser upload page for the brain GGUF, chunked with resume and progress ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                      |
 | `POST`    | `/v1/chat/completions`     | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                                         |
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
@@ -1757,6 +1762,19 @@ Mixamo, VRM humanoid), normalizes height/grounding, and drives
 blink/mouth/gaze morphs and hair/breast spring bones when the rig names
 them; a rig whose bones map fewer than eight humanoid roles plays only
 its own baked clips.
+
+`PUT /api/nyx/brain/chunk?offset=N` pushes the catalogue
+`lfm2-2.6b` brain (`LFM2-2.6B-Q4_K_M.gguf`, 1,563,668,704 bytes) from a
+PC in ≤8 MiB chunks, for when the console-side download fails. Chunks
+append to a resumable `.part` under `LocalState\models\lfm2-2.6b\`;
+`GET /api/nyx/brain` reports `part_bytes` to resume from, a wrong
+offset is `409`, and offset 0 restarts. `POST /api/nyx/brain/finalize`
+checks exact size, GGUF magic and the catalogue SHA-256 pin before
+promoting the file, after which `/api/catalog` reports it installed
+and Nyx mode selects it (including mid-session). `PUT
+/api/nyx/brain/license` stores the catalogue `LICENSE` beside it.
+From a PC browser, `GET /api/nyx/brain/upload` serves the chunked
+upload page. Persona and other LocalState are untouched.
 
 If a mutation lands but the reload touch fails, the reply is `500` saying
 so and naming the retry: the stored change stands, and

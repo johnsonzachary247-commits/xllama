@@ -53,6 +53,11 @@ enum class ApiRoute {
     NyxModelPut,       // PUT /api/nyx/model?name=<file.glb>: replace Roxy's model
     NyxModelDelete,    // DELETE /api/nyx/model: back to the baked model
     NyxModelUpload,    // GET /api/nyx/model/upload: PC upload page (progress)
+    NyxBrain,          // GET /api/nyx/brain: LFM2 brain state (nyx_brain.h)
+    NyxBrainChunk,     // PUT /api/nyx/brain/chunk?offset=N: append one chunk
+    NyxBrainLicense,   // PUT /api/nyx/brain/license: catalogue LICENSE file
+    NyxBrainFinalize,  // POST /api/nyx/brain/finalize: verify + promote .part
+    NyxBrainUpload,    // GET /api/nyx/brain/upload: PC upload page (chunked)
 };
 
 struct ApiRouteEntry {
@@ -106,6 +111,11 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"PUT", "/api/nyx/model", ApiRoute::NyxModelPut},
     {"DELETE", "/api/nyx/model", ApiRoute::NyxModelDelete},
     {"GET", "/api/nyx/model/upload", ApiRoute::NyxModelUpload},
+    {"GET", "/api/nyx/brain", ApiRoute::NyxBrain},
+    {"PUT", "/api/nyx/brain/chunk", ApiRoute::NyxBrainChunk},
+    {"PUT", "/api/nyx/brain/license", ApiRoute::NyxBrainLicense},
+    {"POST", "/api/nyx/brain/finalize", ApiRoute::NyxBrainFinalize},
+    {"GET", "/api/nyx/brain/upload", ApiRoute::NyxBrainUpload},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {
