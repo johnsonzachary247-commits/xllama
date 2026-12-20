@@ -46,6 +46,9 @@ enum class ApiRoute {
     NyxRenderer,       // GET /api/nyx/renderer?name=<file>: override bytes, or 404
     NyxRendererPut,    // PUT /api/nyx/renderer?name=<file>: patch one renderer file
     NyxRendererDelete, // DELETE /api/nyx/renderer?name=<file>: back to baked file
+    NyxPhoneUrl,       // GET /api/nyx/phone-url: phone-spot URL, or empty
+    NyxPhoneUrlPut,    // PUT /api/nyx/phone-url: set it (https/http only)
+    NyxVoicePut,       // PUT /api/nyx/voice?name=<file>: one Kokoro pack file
 };
 
 struct ApiRouteEntry {
@@ -92,6 +95,9 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"GET", "/api/nyx/renderer", ApiRoute::NyxRenderer},
     {"PUT", "/api/nyx/renderer", ApiRoute::NyxRendererPut},
     {"DELETE", "/api/nyx/renderer", ApiRoute::NyxRendererDelete},
+    {"GET", "/api/nyx/phone-url", ApiRoute::NyxPhoneUrl},
+    {"PUT", "/api/nyx/phone-url", ApiRoute::NyxPhoneUrlPut},
+    {"PUT", "/api/nyx/voice", ApiRoute::NyxVoicePut},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

@@ -119,6 +119,10 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void NavigateNyxRenderer();
     void WriteNyxRendererState(std::string const& state);
     void Nyx3dScript(std::wstring const& fn, std::wstring const& arg);
+    void OnNyx3dReady(std::string const& clips);
+    winrt::fire_and_forget NyxPollReadyAsync();
+    void OpenNyxPhone();
+    void CloseNyxPhone();
     winrt::fire_and_forget Nyx3dScriptAsync(std::wstring fn, std::wstring arg);
     winrt::fire_and_forget Nyx3dLoadLocalClipsAsync(); // LocalState\animations -> JS
     void ResumeNyxListening();                         // conversation loop back to the mic
@@ -358,11 +362,13 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxTalkButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxOutfitButton{nullptr};
-    // Native companion chrome (header camera tabs + right rail + panel):
-    // always present/controller-reachable, even if the renderer page fails.
-    std::vector<winrt::Windows::UI::Xaml::Controls::Button> m_nyxCamButtons;
-    std::vector<winrt::Windows::UI::Xaml::Controls::Button> m_nyxRailButtons;
-    winrt::Windows::UI::Xaml::Controls::StackPanel m_nyxPanel{nullptr};
+    // One menu system: the in-page panel. Native chrome is the bottom bar
+    // only (Back/Talk/Voice/Panel/input/Send) plus the phone-spot column.
+    winrt::Windows::UI::Xaml::Controls::WebView m_nyxPhoneView{nullptr};
+    winrt::Windows::UI::Xaml::Controls::ColumnDefinition m_nyxPhoneCol{nullptr};
+    bool m_nyx_panel_open{false};
+    bool m_nyx_phone_open{false};
+    std::wstring m_nyx_pending_panel;
     std::string m_nyx_camera{"FREE"};
     winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};

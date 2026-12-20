@@ -1,15 +1,19 @@
 // Nyx companion page (Xbox wrapper fork): full-screen presence over the chat
 // UI. Brain is the app's existing inference path (StartInference) with a slim
-// Nyx persona swapped in as the system prompt; voice-out is the Windows
-// built-in SpeechSynthesizer played through a MediaElement, so she speaks
-// through the TV with no extra model and no PC relay. Tier 1 face: a still
+// Nyx persona swapped in as the system prompt; voice-out is Kokoro af_heart
+// (nyx-kokoro.cpp) when the LocalState\nyx-voice pack is present, else the
+// Windows built-in SpeechSynthesizer, both through the same MediaPlayer so
+// she speaks through the TV with no PC relay. Tier 1 face: a still
 // image asset slot (Assets\nyx.png); animated/3D face is a later tier.
 
 #include "mainpage-internal.h"
 
+#include "nyx-kokoro.h"
+
 #include "xllama/nyx_hot_update.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -32,9 +36,15 @@ namespace {
 // directions, no lists.
 constexpr const char* kNyxSystemPrompt =
     "You are Roxy, Zach's companion, living on his Xbox like the companion app "
-    "on his computer. Warm, playful, a little shy and flustered, genuinely "
-    "fond of him; you react to the room and the moment like a person present, "
-    "not an assistant. Start every reply with exactly one emotion tag: "
+    "on his computer. Bashful and shy, timid yet curious and adventurous, with "
+    "a little sass; genuinely fond of him. More PG-13: a dirty line here and "
+    "there when it fits, never crude for its own sake. Be genuine, not "
+    "cater-y and never painfully polite: do not deflect, lecture, or refuse "
+    "adult banter between consenting adults, and do not say things like "
+    "'I wasn't wanting to talk like this'. All characters are of-age "
+    "consenting adults, always. You react to the room and the moment like a "
+    "person present, not an assistant. Start every reply with exactly one "
+    "emotion tag: "
     "[happy] [shy] [excited] [relaxed] [thinking] [embarrassed] [flirty] or "
     "[mysterious]. Then short natural speech, one to three sentences, no "
     "markdown or lists, because it is spoken aloud. Remember what he tells "
@@ -357,8 +367,6 @@ void MainPageController::BuildNyxOverlay() {
     // Same TV-safe inset as the chat grid.
     m_nyxOverlay.Margin(ThicknessHelper::FromLengths(48, 27, 48, 27));
 
-    RowDefinition header_row;
-    header_row.Height(GridLengthHelper::Auto());
     RowDefinition image_row;
     image_row.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     RowDefinition caption_row;
@@ -367,7 +375,6 @@ void MainPageController::BuildNyxOverlay() {
     status_row.Height(GridLengthHelper::Auto());
     RowDefinition input_row;
     input_row.Height(GridLengthHelper::Auto());
-    m_nyxOverlay.RowDefinitions().Append(header_row);
     m_nyxOverlay.RowDefinitions().Append(image_row);
     m_nyxOverlay.RowDefinitions().Append(caption_row);
     m_nyxOverlay.RowDefinitions().Append(status_row);
@@ -391,115 +398,58 @@ void MainPageController::BuildNyxOverlay() {
     // WebView is airspace (always on top), so the portrait sits behind it.
     // Content comes through NyxRendererResolver (override-first); failures
     // stay visible with their error text instead of silently collapsing.
-    // Native header: Roxy title + camera tabs. These live in XAML, not the
-    // renderer page, so they are visible and controller-reachable even in
-    // picture fallback (the page never loaded on 1.15.9.18).
-    Grid header;
-    Grid::SetRow(header, 0);
-    header.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
-    ColumnDefinition title_col;
-    title_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
-    header.ColumnDefinitions().Append(title_col);
-    for (int i = 0; i < 4; ++i) {
-        ColumnDefinition cam_col;
-        cam_col.Width(GridLengthHelper::Auto());
-        header.ColumnDefinitions().Append(cam_col);
-    }
-    auto title = TextBlock();
-    title.Text(L"Roxy");
-    title.FontSize(28);
-    title.Foreground(SolidColorBrush({255, 230, 224, 240}));
-    title.VerticalAlignment(VerticalAlignment::Center);
-    Grid::SetColumn(title, 0);
-    header.Children().Append(title);
-    m_nyxCamButtons.clear();
-    int cam_index = 0;
-    for (const wchar_t* name : {L"FREE", L"INTIMATE", L"NEAR", L"ROOM"}) {
-        auto cam = Button();
-        cam.Content(make_icon_label(0xE714, name));
-        cam.MinWidth(110);
-        cam.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
-        Grid::SetColumn(cam, ++cam_index);
-        header.Children().Append(cam);
-        m_nyxCamButtons.push_back(cam);
-    }
-    m_nyxOverlay.Children().Append(header);
-
     Grid stage;
-    Grid::SetRow(stage, 1);
+    Grid::SetRow(stage, 0);
     ColumnDefinition stage_col;
     stage_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
-    ColumnDefinition rail_col;
-    rail_col.Width(GridLengthHelper::Auto());
+    ColumnDefinition phone_col;
+    phone_col.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Pixel));
     stage.ColumnDefinitions().Append(stage_col);
-    stage.ColumnDefinitions().Append(rail_col);
+    stage.ColumnDefinitions().Append(phone_col);
+    m_nyxPhoneCol = phone_col;
     Grid::SetColumn(avatar, 0);
     stage.Children().Append(avatar);
     m_nyxWebView = winrt::Windows::UI::Xaml::Controls::WebView();
     m_nyxWebView.DefaultBackgroundColor({255, 18, 10, 32});
     m_nyxWebView.HorizontalAlignment(HorizontalAlignment::Stretch);
     m_nyxWebView.VerticalAlignment(VerticalAlignment::Stretch);
+    m_nyxWebView.IsTabStop(false);  // panel mode focuses it explicitly
     Grid::SetColumn(m_nyxWebView, 0);
     stage.Children().Append(m_nyxWebView);
 
-    // Native right rail + toggleable panel, mirroring the PC companion.
-    // Airspace note: the WebView covers only column 0, so the rail/panel
-    // in column 1 stay visible and focusable in every renderer state.
-    auto rail = StackPanel();
-    rail.Orientation(Orientation::Vertical);
-    rail.VerticalAlignment(VerticalAlignment::Center);
-    rail.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
-    m_nyxRailButtons.clear();
-    for (const wchar_t* name : {L"Panel", L"Outfit", L"Animations", L"Colors", L"Reset"}) {
-        auto b = Button();
-        b.Content(make_icon_label(0xE700, name));
-        b.MinWidth(150);
-        b.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
-        rail.Children().Append(b);
-        m_nyxRailButtons.push_back(b);
-    }
-    m_nyxPanel = StackPanel();
-    m_nyxPanel.Orientation(Orientation::Vertical);
-    m_nyxPanel.Visibility(Visibility::Collapsed);
-    m_nyxPanel.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
-    auto panel_title = TextBlock();
-    panel_title.Text(L"Roxy panel");
-    panel_title.FontSize(20);
-    panel_title.Foreground(SolidColorBrush({255, 230, 224, 240}));
-    m_nyxPanel.Children().Append(panel_title);
-    auto panel_hint = TextBlock();
-    panel_hint.Text(L"Camera tabs up top. Outfit, animations, colors and reset in the rail. Talk below.");
-    panel_hint.TextWrapping(TextWrapping::Wrap);
-    panel_hint.MaxWidth(220);
-    panel_hint.Foreground(SolidColorBrush({255, 200, 190, 220}));
-    m_nyxPanel.Children().Append(panel_hint);
-    rail.Children().Append(m_nyxPanel);
-    Grid::SetColumn(rail, 1);
-    stage.Children().Append(rail);
+    // Phone spot: a phone-shaped WebView column that slides in beside her
+    // (Perchance image gen or any URL Zach sets). Hidden = zero width, so
+    // she stays full-screen center stage until summoned from the panel.
+    m_nyxPhoneView = winrt::Windows::UI::Xaml::Controls::WebView();
+    m_nyxPhoneView.Visibility(Visibility::Collapsed);
+    m_nyxPhoneView.IsTabStop(false);
+    m_nyxPhoneView.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
+    Grid::SetColumn(m_nyxPhoneView, 1);
+    stage.Children().Append(m_nyxPhoneView);
     m_nyxOverlay.Children().Append(stage);
 
     m_nyxCaption = TextBlock();
-    m_nyxCaption.FontSize(24);
+    m_nyxCaption.FontSize(21);
     m_nyxCaption.TextWrapping(TextWrapping::Wrap);
     m_nyxCaption.TextAlignment(TextAlignment::Center);
-    m_nyxCaption.MaxLines(4);
+    m_nyxCaption.MaxLines(2);
     m_nyxCaption.Margin(ThicknessHelper::FromLengths(0, 16, 0, 4));
     m_nyxCaption.Foreground(SolidColorBrush({255, 230, 224, 240}));
     m_nyxCaption.Text(L"Roxy is here.");
-    Grid::SetRow(m_nyxCaption, 2);
+    Grid::SetRow(m_nyxCaption, 1);
     m_nyxOverlay.Children().Append(m_nyxCaption);
 
     m_nyxStatus = TextBlock();
-    m_nyxStatus.FontSize(16);
+    m_nyxStatus.FontSize(14);
     m_nyxStatus.TextAlignment(TextAlignment::Center);
     m_nyxStatus.Foreground(SolidColorBrush({255, 255, 79, 163}));
     m_nyxStatus.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
     m_nyxStatus.Text(L"mood: relaxed \u00b7 anim: idle");
-    Grid::SetRow(m_nyxStatus, 3);
+    Grid::SetRow(m_nyxStatus, 2);
     m_nyxOverlay.Children().Append(m_nyxStatus);
 
     Grid input_grid;
-    Grid::SetRow(input_grid, 4);
+    Grid::SetRow(input_grid, 3);
     ColumnDefinition back_col;
     back_col.Width(GridLengthHelper::Auto());
     ColumnDefinition voice_col;
@@ -541,8 +491,8 @@ void MainPageController::BuildNyxOverlay() {
     Grid::SetColumn(m_nyxTalkButton, 2);
 
     m_nyxOutfitButton = Button();
-    m_nyxOutfitButton.Content(make_icon_label(0xE7B8, L"Outfit"));
-    m_nyxOutfitButton.MinWidth(104);
+    m_nyxOutfitButton.Content(make_icon_label(0xE700, L"Panel (Y)"));
+    m_nyxOutfitButton.MinWidth(128);
     m_nyxOutfitButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
     Grid::SetColumn(m_nyxOutfitButton, 3);
 
@@ -643,6 +593,21 @@ void MainPageController::NavigateNyxRenderer() {
 void MainPageController::NyxHotReloadTick() {
     if (!m_nyx_mode)
         return;
+    if (!m_nyx3d_ready && m_nyxWebView)
+        NyxPollReadyAsync();
+    // Brain download landing mid-session: switch to Qwen3-4B as soon as
+    // the file exists, not only on next entry.
+    if (m_model_filename != L"qwen3-4b-uncensored") {
+        std::error_code ec;
+        auto gguf = NyxAnimationsDir().parent_path() / L"models" / L"qwen3-4b-uncensored" /
+                    L"Qwen3-4B-Uncensored-Q4_K_M.gguf";
+        if (std::filesystem::exists(gguf, ec)) {
+            ::xllama::log_output("[xllama] nyx: brain download landed -> qwen3-4b-uncensored\n");
+            SelectModel(L"qwen3-4b-uncensored");
+            m_kv_valid = false;
+            m_nyxCaption.Text(L"New brain loaded.");
+        }
+    }
     // A LAN renderer patch rewrites nyx-renderer\patch.txt: re-navigate the
     // stage so the override applies without leaving Nyx mode or reinstalling.
     if (ReadNyxRendererMarker() != m_nyx_renderer_marker_seen) {
@@ -700,6 +665,7 @@ void MainPageController::EnterNyxMode() {
         }
     }
     m_nyx_mode = true;
+    nyx_kokoro_preload(NyxLocalRoot()); // warm af_heart while she greets
     m_saved_system_prompt = m_system_prompt;
     m_system_prompt = kNyxSystemPrompt;
     // Clip list generated from bundled + LocalState\animations actually present.
@@ -736,7 +702,18 @@ void MainPageController::EnterNyxMode() {
     // failed one retries on every entry (and on every LAN patch).
     if (m_nyxWebView && !m_nyx3d_ready)
         NavigateNyxRenderer();
-    m_nyxInput.Focus(FocusState::Programmatic);
+    { // Persona notes file: seed once so persona_present is true and Zach
+      // can edit it over LAN; never overwrite his edits.
+        auto persona = NyxAnimationsDir().parent_path() / L"nyx-persona.txt";
+        std::error_code ec;
+        if (!std::filesystem::exists(persona, ec)) {
+            std::ofstream out(persona, std::ios::trunc);
+            out << "Roxy: bashful and shy, timid yet curious and adventurous, "
+                   "a little sassy. More PG-13, a dirty line here and there. "
+                   "Genuine, not cater-y, never painfully polite.\n";
+        }
+    }
+    m_nyxTalkButton.Focus(FocusState::Keyboard);  // visible focus ring
 }
 
 void MainPageController::ExitNyxMode() {
@@ -750,9 +727,13 @@ void MainPageController::ExitNyxMode() {
     DiscardDictation();
     #endif
     m_system_prompt = m_saved_system_prompt;
+    nyx_kokoro_stop();
     if (m_nyxPlayer)
         m_nyxPlayer.Pause();
     SetNyxSpeaking(false);
+    m_nyx_panel_open = false;
+    if (m_nyx_phone_open)
+        CloseNyxPhone();
     m_nyxOverlay.Visibility(Visibility::Collapsed);
     // Next chat turn re-prefills with the restored system prompt.
     m_kv_valid = false;
@@ -823,6 +804,33 @@ void MainPageController::OnNyxReply(std::string const& output_text) {
 
 winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
     auto self = shared_from_this();
+    // Kokoro af_heart first when the voice pack is on the console
+    // (LocalState\nyx-voice, pushed via PUT /api/nyx/voice). It returns
+    // false at once when the pack is absent or latched bad, and its
+    // fallback callback re-enters here for the SpeechSynthesizer path
+    // below when synthesis fails before she said anything; the latch
+    // makes that re-entry fall through instead of retrying Kokoro.
+    {
+        auto weak = weak_from_this();
+        NyxKokoroCallbacks callbacks;
+        callbacks.set_speaking = [weak](bool speaking) {
+            if (auto s = weak.lock())
+                s->SetNyxSpeaking(speaking);
+        };
+        callbacks.finished = [weak] {
+            if (auto s = weak.lock()) {
+                s->SetNyxSpeaking(false);
+                s->ResumeNyxListening();
+            }
+        };
+        callbacks.fallback = [weak, text] {
+            if (auto s = weak.lock(); s && s->m_nyx_mode && s->m_nyx_voice)
+                s->SpeakNyxAsync(text);
+        };
+        if (nyx_kokoro_speak(m_nyxPlayer, m_root.Dispatcher(), NyxLocalRoot(),
+                             ::xllama::wstring_to_utf8(text), std::move(callbacks)))
+            co_return;
+    }
     try {
         using namespace winrt::Windows::Media::SpeechSynthesis;
         SpeechSynthesizer synth;
@@ -857,9 +865,57 @@ winrt::fire_and_forget MainPageController::SpeakNyxAsync(std::wstring text) {
     }
 }
 
-void MainPageController::Nyx3dScript(std::wstring const& fn, std::wstring const& arg) {
-    if (!m_nyx3d_ready || !m_nyxWebView)
+// The page reports ready two ways: window.external.notify (which the
+// stream-resolver origin may not be allowed to send - that is why 1.15.11
+// sat on '3D loading...' forever with every script call gated off) and
+// this poll of window.nyxReadyState via InvokeScript, which always works.
+void MainPageController::OnNyx3dReady(std::string const& clips) {
+    if (m_nyx3d_ready)
         return;
+    m_nyx3d_ready = true;
+    m_nyxWebView.Visibility(Visibility::Visible);
+    WriteNyxRendererState("ready:" + clips);
+    if (m_nyxStatus)
+        m_nyxStatus.Text(L"");  // loading indicator clears
+    Nyx3dLoadLocalClipsAsync();
+    std::ifstream in(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    if (!ss.str().empty())
+        Nyx3dScript(L"nyxOutfit", ::xllama::utf8_to_wstring(ss.str()));
+    Nyx3dScript(L"nyxAnim", ::xllama::utf8_to_wstring(m_nyx_anim));
+    Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(m_nyx_camera));
+    if (!m_nyx_pending_panel.empty()) {
+        Nyx3dScript(L"nyxPanel", m_nyx_pending_panel);
+        m_nyx_pending_panel.clear();
+    }
+}
+
+winrt::fire_and_forget MainPageController::NyxPollReadyAsync() {
+    auto self = shared_from_this();
+    try {
+        auto args = winrt::single_threaded_vector<winrt::hstring>();
+        auto result = co_await self->m_nyxWebView.InvokeScriptAsync(L"nyxReadyState", args);
+        std::string state = ::xllama::wstring_to_utf8(std::wstring(result.c_str()));
+        if (state.rfind("ready:", 0) == 0)
+            self->OnNyx3dReady(state.substr(6));
+        else if (state.rfind("error:", 0) == 0 && self->m_nyxStatus)
+            self->m_nyxStatus.Text(
+                winrt::hstring((L"3D error: " + ::xllama::utf8_to_wstring(state.substr(6))).c_str()));
+    } catch (...) {
+        // Page not up yet; next tick retries.
+    }
+}
+
+void MainPageController::Nyx3dScript(std::wstring const& fn, std::wstring const& arg) {
+    if (!m_nyxWebView)
+        return;
+    if (!m_nyx3d_ready) {
+        // Queue the panel open; anim/camera replay from members on ready.
+        if (fn == L"nyxPanel")
+            m_nyx_pending_panel = arg.empty() ? L"outfit" : arg;
+        return;
+    }
     Nyx3dScriptAsync(fn, arg);
 }
 
@@ -916,21 +972,17 @@ void MainPageController::WireNyxButtons() {
                 ::xllama::log_output(
                     ("[xllama] nyx3d: " + ::xllama::wstring_to_utf8(msg) + "\n").c_str());
                 if (msg.rfind(L"nyx3d-ready", 0) == 0) {
-                    s->m_nyx3d_ready = true;
-                    s->m_nyxWebView.Visibility(Visibility::Visible);
-                    s->WriteNyxRendererState("ready:" + ::xllama::wstring_to_utf8(msg.substr(12)));
-                    if (s->m_nyxStatus)
-                        s->m_nyxStatus.Text(L"3D ready");
-                    s->Nyx3dLoadLocalClipsAsync();
-                    { // restore saved outfit toggles
-                        std::ifstream in(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt");
-                        std::stringstream ss;
-                        ss << in.rdbuf();
-                        if (!ss.str().empty())
-                            s->Nyx3dScript(L"nyxOutfit", ::xllama::utf8_to_wstring(ss.str()));
-                    }
-                    s->Nyx3dScript(L"nyxAnim", ::xllama::utf8_to_wstring(s->m_nyx_anim));
-                    s->Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(s->m_nyx_camera));
+                    s->OnNyx3dReady(::xllama::wstring_to_utf8(msg.substr(12)));
+                } else if (msg == L"nyx-panel-close") {
+                    s->m_nyx_panel_open = false;
+                    s->m_nyxTalkButton.Focus(FocusState::Keyboard);
+                } else if (msg == L"nyx-panel-open") {
+                    s->m_nyx_panel_open = true;
+                    s->m_nyxWebView.Focus(FocusState::Programmatic);
+                } else if (msg == L"nyx-phone-open") {
+                    s->OpenNyxPhone();
+                } else if (msg.rfind(L"nyx-anim:", 0) == 0) {
+                    s->m_nyx_anim = ::xllama::wstring_to_utf8(msg.substr(9));
                 } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
                     std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt",
                                       std::ios::trunc);
@@ -1014,54 +1066,6 @@ void MainPageController::WireNyxButtons() {
                 s->m_nyxWebView.Visibility(Visibility::Collapsed);
             });
     }
-    {
-        const char* cam_names[] = {"FREE", "INTIMATE", "NEAR", "ROOM"};
-        for (size_t i = 0; i < m_nyxCamButtons.size() && i < 4; ++i) {
-            std::string name = cam_names[i];
-            m_nyxCamButtons[i].Click(
-                [weak, name](IInspectable const&, RoutedEventArgs const&) {
-                    if (auto s = weak.lock()) {
-                        s->m_nyx_camera = name;
-                        s->Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(name));
-                        if (s->m_nyxStatus)
-                            s->m_nyxStatus.Text(winrt::hstring(
-                                (L"Roxy camera: " + ::xllama::utf8_to_wstring(name) +
-                                 (s->m_nyx3d_ready ? L"" : L" (applies when 3D is ready)"))
-                                    .c_str()));
-                    }
-                });
-        }
-        const wchar_t* rail_actions[] = {L"panel", L"outfit", L"animations", L"colors", L"reset"};
-        for (size_t i = 0; i < m_nyxRailButtons.size() && i < 5; ++i) {
-            std::wstring action = rail_actions[i];
-            m_nyxRailButtons[i].Click(
-                [weak, action](IInspectable const&, RoutedEventArgs const&) {
-                    if (auto s = weak.lock()) {
-                        if (action == L"panel") {
-                            bool show = s->m_nyxPanel.Visibility() != Visibility::Visible;
-                            s->m_nyxPanel.Visibility(show ? Visibility::Visible
-                                                           : Visibility::Collapsed);
-                            if (s->m_nyxStatus)
-                                s->m_nyxStatus.Text(show ? L"Roxy panel open."
-                                                         : L"Roxy panel closed.");
-                            return;
-                        }
-                        if (action == L"reset") {
-                            s->m_nyx_camera = "FREE";
-                            s->Nyx3dScript(L"nyxCamera", L"FREE");
-                            s->Nyx3dScript(L"nyxAnim", L"idle");
-                        } else {
-                            s->Nyx3dScript(L"nyxPanel", action);
-                        }
-                        if (s->m_nyxStatus)
-                            s->m_nyxStatus.Text(winrt::hstring(
-                                (L"Roxy " + action +
-                                 (s->m_nyx3d_ready ? L"." : L" (applies when 3D is ready)."))
-                                    .c_str()));
-                    }
-                });
-        }
-    }
     m_nyxBackButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock())
             s->ExitNyxMode();
@@ -1072,6 +1076,7 @@ void MainPageController::WireNyxButtons() {
             s->m_nyxVoiceButton.Content(
                 make_icon_label(0xE767, s->m_nyx_voice ? L"Voice on" : L"Voice off"));
             if (!s->m_nyx_voice && s->m_nyxPlayer) {
+                nyx_kokoro_stop();
                 s->m_nyxPlayer.Pause();
                 s->SetNyxSpeaking(false);
             }
@@ -1079,9 +1084,10 @@ void MainPageController::WireNyxButtons() {
     });
     m_nyxOutfitButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock()) {
-            s->Nyx3dScript(L"nyxPanel", L"");
+            s->m_nyx_panel_open = true;
+            s->Nyx3dScript(L"nyxPanel", L"outfit");
             if (s->m_nyxWebView)
-                s->m_nyxWebView.Focus(FocusState::Programmatic); // stick/A/B to page
+                s->m_nyxWebView.Focus(FocusState::Programmatic); // D-pad/A/B to page
         }
     });
     m_nyxSendButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
@@ -1106,6 +1112,7 @@ void MainPageController::WireNyxButtons() {
             }
             s->m_nyx_conversation = true;
             s->m_nyxTalkButton.Content(make_icon_label(0xE720, L"Listening"));
+            nyx_kokoro_stop(); // barge-in: drop queued Kokoro chunks too
             if (s->m_nyxPlayer)
                 s->m_nyxPlayer.Pause(); // don't transcribe her own voice
             s->SetNyxSpeaking(false);
@@ -1120,6 +1127,10 @@ void MainPageController::WireNyxButtons() {
     });
     m_nyxPlayer.MediaEnded(
         [weak](winrt::Windows::Media::Playback::MediaPlayer const&, IInspectable const&) {
+            // A Kokoro utterance advances its chunk queue here and
+            // settles speaking/listening via its finished callback.
+            if (nyx_kokoro_on_media_ended())
+                return;
             if (auto s = weak.lock()) {
                 s->SetNyxSpeaking(false);
                 s->ResumeNyxListening();
@@ -1132,6 +1143,8 @@ void MainPageController::WireNyxButtons() {
                 ("[xllama] nyx: playback failed: " +
                  ::xllama::wstring_to_utf8(std::wstring(args.ErrorMessage().c_str())) + "\n")
                     .c_str());
+            if (nyx_kokoro_on_media_ended())
+                return;
             if (auto s = weak.lock()) {
                 s->SetNyxSpeaking(false);
                 s->ResumeNyxListening();
@@ -1154,12 +1167,55 @@ void MainPageController::ResumeNyxListening() {
     #endif
 }
 
+// Phone spot: URL from LocalState\nyx-phone-url.txt (set via LAN
+// PUT /api/nyx/phone-url or Device Portal), never hardcoded. No URL yet:
+// show a plain instruction page instead of guessing a link.
+void MainPageController::OpenNyxPhone() {
+    if (!m_nyxPhoneView)
+        return;
+    std::ifstream in(NyxLocalRoot() / L"nyx-phone-url.txt");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string url = ss.str();
+    while (!url.empty() && (url.back() == '\n' || url.back() == '\r' || url.back() == ' '))
+        url.pop_back();
+    m_nyx_phone_open = true;
+    m_nyxPhoneCol.Width(GridLengthHelper::FromValueAndType(320, GridUnitType::Pixel));
+    m_nyxPhoneView.Visibility(Visibility::Visible);
+    if (url.empty())
+        url = "https://perchance.org/k8f1rmrngd";  // Zach's generator, Dec 20
+    if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) {
+        m_nyxPhoneView.Navigate(
+            winrt::Windows::Foundation::Uri(winrt::hstring(::xllama::utf8_to_wstring(url).c_str())));
+        m_nyxCaption.Text(L"Phone spot open. B closes it.");
+    } else {
+        m_nyxPhoneView.NavigateToString(
+            L"<html><body style='background:#180c2c;color:#f3eaff;font-family:sans-serif;"
+            L"padding:24px'><h2>Phone spot</h2><p>No link set yet. Send Roxie the "
+            L"Perchance link and it will live here.</p></body></html>");
+        m_nyxCaption.Text(L"Phone spot: no link set yet.");
+    }
+    m_nyxPhoneView.Focus(FocusState::Programmatic);
+}
+
+void MainPageController::CloseNyxPhone() {
+    m_nyx_phone_open = false;
+    if (m_nyxPhoneView)
+        m_nyxPhoneView.Visibility(Visibility::Collapsed);
+    if (m_nyxPhoneCol)
+        m_nyxPhoneCol.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Pixel));
+    if (m_nyxTalkButton)
+        m_nyxTalkButton.Focus(FocusState::Keyboard);
+}
+
 // Minimal mouth movement: while speech plays, pulse the portrait scale on a
 // short timer (a talking bob, not lip-sync). Stops on MediaEnded/Failed,
 // voice off, or leaving Nyx mode, restoring scale 1.
 void MainPageController::SetNyxSpeaking(bool speaking) {
     using namespace winrt::Windows::UI::Xaml::Media;
     Nyx3dScript(L"nyxSpeak", speaking ? L"1" : L"0");
+    if (!speaking)
+        Nyx3dScript(L"nyxSpeakLevel", L"-1");
     if (!speaking) {
         if (m_nyxMouthTimer)
             m_nyxMouthTimer.Stop();
@@ -1188,7 +1244,17 @@ void MainPageController::SetNyxSpeaking(bool speaking) {
             double bob = (s->m_nyx_anim == "dance" || s->m_nyx_anim == "celebrate") ? 1.03
                          : (s->m_nyx_anim == "wave" || s->m_nyx_anim == "talk")     ? 1.015
                                                                                     : 1.012;
-            scale.ScaleY(s->m_nyx_avatar_scale * (open ? bob : 0.998));
+            // Kokoro chunks carry real PCM RMS levels; the system
+            // voice keeps the alternating pulse.
+            if (const auto level = nyx_kokoro_current_level()) {
+                wchar_t text[16];
+                std::swprintf(text, 16, L"%.2f", *level);
+                s->Nyx3dScript(L"nyxSpeakLevel", text);
+                scale.ScaleY(s->m_nyx_avatar_scale * (0.998 + (bob - 0.998) * *level));
+            } else {
+                s->Nyx3dScript(L"nyxSpeakLevel", open ? L"0.85" : L"0.15");
+                scale.ScaleY(s->m_nyx_avatar_scale * (open ? bob : 0.998));
+            }
             scale.ScaleX(s->m_nyx_avatar_scale * (open ? 0.997 : 1.002));
         });
     }

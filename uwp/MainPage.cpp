@@ -420,7 +420,13 @@ void MainPageController::Init() {
             if (auto s = self.lock()) {
                 // B leaves the Nyx overlay when idle; while she is generating
                 // it keeps its cancel meaning.
-                if (s->m_nyx_mode && s->m_nyx_conversation) {
+                if (s->m_nyx_mode && s->m_nyx_phone_open) {
+                    s->CloseNyxPhone();
+                } else if (s->m_nyx_mode && s->m_nyx_panel_open) {
+                    s->m_nyx_panel_open = false;
+                    s->Nyx3dScript(L"nyxPanelClose", L"");
+                    s->m_nyxTalkButton.Focus(FocusState::Keyboard);
+                } else if (s->m_nyx_mode && s->m_nyx_conversation) {
                     // B cancels the voice loop (and any live recording or
                     // speech) before it means leave/cancel-generation.
                     s->m_nyx_conversation = false;
@@ -450,6 +456,8 @@ void MainPageController::Init() {
             using VK = winrt::Windows::System::VirtualKey;
             switch (e.Key()) {
             case VK::GamepadView:
+                if (s->m_nyx_mode)
+                    break;
                 s->m_outputBody.Blocks().Clear();
                 s->m_currentParagraph = winrt::Windows::UI::Xaml::Documents::Paragraph();
                 s->m_outputBody.Blocks().Append(s->m_currentParagraph);
@@ -466,7 +474,16 @@ void MainPageController::Init() {
                 e.Handled(true);
                 break;
             case VK::GamepadY:
-                s->m_promptInput.Focus(FocusState::Programmatic);
+                if (s->m_nyx_mode) {
+                    // Y toggles the one panel; page owns row navigation.
+                    s->m_nyx_panel_open = !s->m_nyx_panel_open;
+                    s->Nyx3dScript(L"nyxPanel", s->m_nyx_panel_open ? L"outfit" : L"");
+                    if (s->m_nyx_panel_open)
+                        s->m_nyxWebView.Focus(FocusState::Programmatic);
+                    else
+                        s->m_nyxTalkButton.Focus(FocusState::Keyboard);
+                } else
+                    s->m_promptInput.Focus(FocusState::Programmatic);
                 e.Handled(true);
                 break;
             default:

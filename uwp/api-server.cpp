@@ -52,6 +52,7 @@
     #include "xllama/multipart.h"
     #include "xllama/nyx_animations.h"
     #include "xllama/nyx_hot_update.h"
+    #include "xllama/nyx_voice.h"
     #include "xllama/path_utils.h"
     #include "xllama/personalize.h"
     #include "xllama/platform.h"
@@ -238,20 +239,22 @@ HttpRequest read_request(StreamSocket const& socket) {
             break;
     }
     // The head is parsed against the largest body any route takes, the
-    // animation upload's 32 MiB; the route's own cap is applied just below,
-    // before a body byte is read, so every other route still refuses a body
-    // over kHttpMaxBody with the same 413 the parser gave before.
+    // Kokoro voice model's cap (nyx_voice.h, 200 MiB; the int8 pack file
+    // is ~92 MB); the route's own cap is applied just below, before a
+    // body byte is read, so every other route still refuses a body over
+    // kHttpMaxBody with the same 413 the parser gave before.
     const ::xllama::HttpHead head =
-        ::xllama::parse_http_head(data, ::xllama::kNyxAnimationMaxBytes);
+        ::xllama::parse_http_head(data, ::xllama::kNyxVoiceModelMaxBytes);
     if (head.status != 0) {
         req.status = head.status;
         req.error = head.error;
         return req;
     }
     const ::xllama::ApiRoute head_route = ::xllama::resolve_api_route(head.method, head.path);
-    const bool animation_upload = head_route == ::xllama::ApiRoute::AnimationsUpload ||
-                                  head_route == ::xllama::ApiRoute::NyxRendererPut;
-    if (head.content_length > ::xllama::kHttpMaxBody && !animation_upload) {
+    const bool large_upload = head_route == ::xllama::ApiRoute::AnimationsUpload ||
+                              head_route == ::xllama::ApiRoute::NyxRendererPut ||
+                              head_route == ::xllama::ApiRoute::NyxVoicePut;
+    if (head.content_length > ::xllama::kHttpMaxBody && !large_upload) {
         req.status = 413;
         req.error = "request body too large";
         return req;
@@ -265,10 +268,15 @@ HttpRequest read_request(StreamSocket const& socket) {
     req.authorization = head.authorization;
     req.content_type = head.content_type;
 
-    // An upload is up to four framing-cap bodies, so it gets four deadlines:
-    // at the ~5 Mbit/s floor kHttpBodyDeadline assumes, 32 MiB needs ~54 s.
-    const auto body_deadline = clock::now() + (animation_upload ? 4 * ::xllama::kHttpBodyDeadline
-                                                                : ::xllama::kHttpBodyDeadline);
+    // An upload gets a deadline per 8 MiB (at least the four the 32 MiB
+    // animation cap always had): at the ~5 Mbit/s floor kHttpBodyDeadline
+    // assumes, 32 MiB needs ~54 s and the ~92 MB voice model ~2.5 min.
+    const std::size_t deadline_units =
+        large_upload ? std::max<std::size_t>(4, (head.content_length + 8 * 1024 * 1024 - 1) /
+                                                    (8 * 1024 * 1024))
+                     : 1;
+    const auto body_deadline =
+        clock::now() + static_cast<int>(deadline_units) * ::xllama::kHttpBodyDeadline;
     while (data.size() - head.body_start < head.content_length) {
         const int64_t got = load(body_deadline);
         if (got < 0)
@@ -3228,7 +3236,35 @@ void handle_nyx_status(StreamSocket const& socket) {
             }
         }
     }
-    write_response(socket, "200 OK", ::xllama::nyx_status_json(status));
+    // Voice-pack presence rides along (nyx_voice.h files in
+    // LocalState\nyx-voice): spliced into the status object here rather
+    // than widening NyxHotStatus for one consumer, so a coordinator can
+    // confirm a PUT /api/nyx/voice push landed whole.
+    std::string json = ::xllama::nyx_status_json(status);
+    const std::filesystem::path voice_dir =
+        local_root() / std::string(::xllama::kNyxVoiceDir);
+    std::string voice = ",\"voice\":{\"preset\":\"" +
+                        std::string(::xllama::kNyxVoiceDefaultPreset) + "\",\"files\":{";
+    bool voice_present = true;
+    bool first_file = true;
+    for (const std::string_view name : {::xllama::kNyxVoiceModelFile,
+                                        ::xllama::kNyxVoiceVoicesFile,
+                                        ::xllama::kNyxVoiceLexiconFile,
+                                        ::xllama::kNyxVoiceTokensFile}) {
+        std::error_code ec;
+        const std::filesystem::path path = voice_dir / std::string(name);
+        const std::uint64_t bytes =
+            std::filesystem::is_regular_file(path, ec) ? std::filesystem::file_size(path, ec) : 0;
+        if (ec || bytes == 0)
+            voice_present = false;
+        if (!first_file)
+            voice += ",";
+        first_file = false;
+        voice += "\"" + std::string(name) + "\":" + std::to_string(ec ? 0 : bytes);
+    }
+    voice += "},\"present\":" + std::string(voice_present ? "true" : "false") + "}";
+    json.insert(json.size() - 1, voice);
+    write_response(socket, "200 OK", json);
 }
 
 // POST /api/nyx/reload: touch nyx-reload.txt and nothing else, for a change
@@ -3291,6 +3327,97 @@ void handle_nyx_persona_put(StreamSocket const& socket, const HttpRequest& req) 
     if (!touch_nyx_reload_or_500(socket, "persona stored"))
         return;
     write_response(socket, "200 OK", ::xllama::nyx_persona_ok_json(req.body.size()));
+}
+
+// GET/PUT /api/nyx/phone-url: the phone-spot link (Perchance etc.),
+// stored in nyx-phone-url.txt; the overlay reads it when summoned.
+void handle_nyx_phone_url_get(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::string body;
+    if (read_nyx_file(local_root() / "nyx-phone-url.txt", 2048, body) != NyxFileRead::Ok)
+        body.clear();
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/plain; charset=utf-8", body));
+}
+void handle_nyx_phone_url_put(StreamSocket const& socket, const HttpRequest& req) {
+    std::string url = req.body;
+    while (!url.empty() && (url.back() == '\n' || url.back() == '\r' || url.back() == ' '))
+        url.pop_back();
+    if (url.size() > 2048 ||
+        (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0)) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("phone-url must be an http(s) URL under 2048 bytes"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    if (!::xllama::replace_file_bytes(local_root() / "nyx-phone-url.txt", url)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write nyx-phone-url.txt"));
+        return;
+    }
+    write_response(socket, "200 OK", "{\"ok\":true}");
+}
+
+// PUT /api/nyx/voice?name=<file>: one Kokoro voice-pack file (raw bytes)
+// into LocalState\nyx-voice\, so the af_heart pack lands after install
+// with no console taps. Only the four nyx_voice.h names pass, each with
+// its cap (tokens.txt has no header cap; 1 MiB here and in nyx-kokoro.cpp,
+// the real file is under 1 KiB). The voice engine keys its cache on the
+// files' sizes/mtimes, so a completed push is picked up on the next
+// reply; the reload touch keeps the page's poll semantics uniform.
+void handle_nyx_voice_put(StreamSocket const& socket, const HttpRequest& req) {
+    const std::optional<std::string> name = ::xllama::nyx_animation_query_name(req.query);
+    if (!name) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("missing name query parameter, as "
+                                         "?name=kokoro-v1.0.int8.onnx"));
+        return;
+    }
+    std::size_t cap = 0;
+    if (*name == ::xllama::kNyxVoiceModelFile)
+        cap = ::xllama::kNyxVoiceModelMaxBytes;
+    else if (*name == ::xllama::kNyxVoiceVoicesFile)
+        cap = ::xllama::kNyxVoiceVoicesMaxBytes;
+    else if (*name == ::xllama::kNyxVoiceLexiconFile)
+        cap = ::xllama::kNyxVoiceLexiconMaxBytes;
+    else if (*name == ::xllama::kNyxVoiceTokensFile)
+        cap = 1024 * 1024;
+    if (cap == 0) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("invalid voice file '" + *name +
+                                         "': one of kokoro-v1.0.int8.onnx, voices-v1.0.bin, "
+                                         "lexicon-en-us.txt, tokens.txt"));
+        return;
+    }
+    if (req.body.empty()) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("empty body: send the raw file bytes"));
+        return;
+    }
+    if (req.body.size() > cap) {
+        write_response(socket, "413 Payload Too Large",
+                       ollama_error_json("voice file larger than " + std::to_string(cap) +
+                                         " bytes"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    const std::filesystem::path dir = local_root() / std::string(::xllama::kNyxVoiceDir);
+    if (!ensure_animations_dir(dir)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not create LocalState\\nyx-voice"));
+        return;
+    }
+    if (!::xllama::replace_file_bytes(dir / *name, req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write nyx-voice\\" + *name));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: voice pack " + *name + " (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    if (!touch_nyx_reload_or_500(socket, "voice file stored"))
+        return;
+    write_response(socket, "200 OK",
+                   "{\"ok\":true,\"name\":\"" + *name +
+                       "\",\"bytes\":" + std::to_string(req.body.size()) + "}");
 }
 
 // GET /api/nyx/update: the stored update notice, verbatim JSON. None stored
@@ -3539,6 +3666,18 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxPersonaPut) {
             handle_nyx_persona_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxPhoneUrl) {
+            handle_nyx_phone_url_get(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxPhoneUrlPut) {
+            handle_nyx_phone_url_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxVoicePut) {
+            handle_nyx_voice_put(socket, req);
             return;
         }
         if (route == ::xllama::ApiRoute::NyxUpdate) {

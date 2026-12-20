@@ -9,11 +9,13 @@
   #c { display:block; width:100%; height:100%; }
   #dbg { position:absolute; left:8px; top:8px; color:#ffb3d1; font:14px sans-serif;
          text-shadow:0 1px 2px #000; display:none; white-space:pre-wrap; }
-  #panel { position:absolute; right:0; top:0; height:100%; width:300px; display:none;
-           background:rgba(24,12,44,.92); color:#f3eaff; font:17px sans-serif;
-           padding:14px; box-sizing:border-box; overflow-y:auto; }
+  #panel { position:absolute; right:0; top:0; height:100%; width:340px; display:none;
+           background:rgba(24,12,44,.94); color:#f3eaff; font:20px sans-serif;
+           padding:16px; box-sizing:border-box; overflow-y:auto; z-index:6;
+           box-shadow:-24px 0 60px rgba(0,0,0,.55); }
   #panel h3 { margin:12px 0 6px; font-size:15px; color:#c9a7ff; text-transform:uppercase; }
-  #panel .row { padding:8px 10px; border-radius:8px; cursor:pointer; }
+  #panel .row { padding:11px 12px; border-radius:8px; cursor:pointer; }
+  #panel .row.sel { outline:3px solid #ffb3d1; }
   #panel .row.sel { background:#5b2ea6; }
   #panel .row .st { float:right; color:#ffb3d1; }
   #panel .hint { font-size:13px; color:#b9a8d9; margin-top:12px; }
@@ -25,19 +27,19 @@
           background:rgba(24,12,44,.72); color:#c9a7ff; font:600 15px sans-serif;
           letter-spacing:2px; border:1px solid rgba(201,167,255,.35); }
   #tabs .tab.sel { background:#5b2ea6; color:#fff; }
-  #rail { position:absolute; right:14px; top:50%; transform:translateY(-50%);
-          display:flex; flex-direction:column; gap:8px; z-index:5; }
-  #rail .ric { width:46px; height:46px; border-radius:14px; cursor:pointer;
-          background:rgba(24,12,44,.72); color:#f3eaff; font:20px sans-serif;
-          display:flex; align-items:center; justify-content:center;
-          border:1px solid rgba(201,167,255,.35); }
+  #toast { position:absolute; left:50%; bottom:26px; transform:translateX(-50%);
+          background:rgba(24,12,44,.85); color:#fff; font:600 20px sans-serif;
+          padding:9px 22px; border-radius:999px; display:none; z-index:7;
+          border:1px solid rgba(255,179,209,.5); }
+  #hints { position:absolute; left:16px; bottom:12px; color:rgba(243,234,255,.75);
+          font:15px sans-serif; text-shadow:0 1px 3px #000; z-index:4; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="dbg"></div>
 <div id="tabs"></div>
-<div id="rail"></div>
+<div id="toast"></div><div id="hints">Y panel &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit</div>
 <div id="panel"></div>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
@@ -50,6 +52,15 @@
   var dbgEl = document.getElementById('dbg');
   var debug = /[?&]debug/.test(location.search);
   var modelLoaded = false;
+  var readyState = 'loading';
+  window.nyxReadyState = function () { return readyState; };
+  var toastTimer = 0;
+  function toast(t) {
+    var el = document.getElementById('toast');
+    el.textContent = t; el.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.style.display = 'none'; }, 1800);
+  }
   function dbg(s) { if (debug) { dbgEl.style.display = 'block'; dbgEl.textContent += s + '\n'; } }
   function notify(s) {
     dbg(s);
@@ -58,7 +69,7 @@
   // Fatal-for-this-attempt errors stay on screen (the host keeps the stage
   // visible and repeats the text on its status line + LAN status), so a
   // fallback is never a silent picture again.
-  function showError(s) {
+  function showError(s) { readyState = 'error:' + s;
     dbgEl.style.display = 'block';
     dbgEl.style.fontSize = '22px';
     dbgEl.textContent = 'Roxy 3D error: ' + s;
@@ -75,7 +86,7 @@
   var canvas = document.getElementById('c');
   var renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: false });
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
   } catch (e) {
     showError('webgl ' + e);
     return;
@@ -114,14 +125,16 @@
   var blinkPhase = -1;
   var turnUntil = 0;         // slow-turn procedural rotation end time
   var morphs = [];           // {mesh, blink:[idx], mouth:[idx], joy:[idx]}
-  var frameH = 1.6, frameDist = 3, camMode = 'FREE';
+  var frameH = 1.6, frameDist = 3, camMode = 'FREE', camYaw = 0, camPitch = 0;
   // Camera tabs from Zach's PC companion: FREE full body, INTIMATE face/
   // upper, NEAR closer full, ROOM pulled back.
   var CAMS = { FREE:[1,.55,.52], INTIMATE:[.42,.80,.76], NEAR:[.68,.58,.54], ROOM:[1.55,.60,.50] };
   function applyCamera(name) {
     camMode = CAMS[name] ? name : 'FREE';
     var c = CAMS[camMode];
-    camera.position.set(0, frameH * c[1], frameDist * c[0]);
+    var d = frameDist * c[0];
+    camera.position.set(Math.sin(camYaw) * d, frameH * c[1] + camPitch * frameH,
+                        Math.cos(camYaw) * d);
     camera.lookAt(0, frameH * c[2], 0);
     var tabs = document.getElementById('tabs');
     if (tabs) for (var i = 0; i < tabs.children.length; i++)
@@ -158,11 +171,13 @@
     currentName = name;
     next.timeScale = (speaking && (name === 'dance' || name === 'celebrate' ||
                                    name === 'walk')) ? 0.35 : 1;
-    dbg('anim:' + name);
+    dbg('anim:' + name); toast(name); notify('nyx-anim:' + name);
   }
 
   window.nyxAnim = function (name) { play(String(name || 'idle')); };
   var BIG = { dance:1, celebrate:1, walk:1 };
+  var speakLevel = -1;  // host amplitude 0..1; -1 = pseudo-viseme fallback
+  window.nyxSpeakLevel = function (v) { speakLevel = parseFloat(v); };
   window.nyxSpeak = function (on) {
     speaking = !!on && on !== '0';
     // Speech is never blocked by animation: mouth/face is an additive
@@ -173,7 +188,7 @@
   };
   window.nyxEmotion = function (name) {
     // Expression morphs when the rig has them; harmless no-op otherwise.
-    var joy = (name === 'happy' || name === 'excited' || name === 'flirty') ? 0.7 : 0;
+    var joy = (name === 'happy' || name === 'excited' || name === 'flirty') ? 0.45 : 0;
     for (var i = 0; i < morphs.length; i++)
       for (var j = 0; j < morphs[i].joy.length; j++)
         morphs[i].mesh.morphTargetInfluences[morphs[i].joy[j]] = joy;
@@ -186,14 +201,20 @@
   function collectMorphs(root) {
     root.traverse(function (o) {
       if (!o.isMesh || !o.morphTargetDictionary) return;
-      var entry = { mesh: o, blink: [], mouth: [], joy: [] };
+      var entry = { mesh: o, blink: [], mouth: [], joy: [], all: [] };
       var dict = o.morphTargetDictionary;
+      // Calm face at rest: every morph starts at zero; only blink, mouth
+      // (while speaking) and a capped joy are ever driven below.
+      if (o.morphTargetInfluences)
+        for (var z = 0; z < o.morphTargetInfluences.length; z++) {
+          o.morphTargetInfluences[z] = 0; entry.all.push(z);
+        }
       for (var name in dict) {
         var n = name.toLowerCase();
         if (/blink|eye.*close|close.*eye|wink/.test(n)) entry.blink.push(dict[name]);
         else if (/^(aa|a|mouth.*open|open.*mouth|jaw)/.test(n) || n === 'fcl_mth_a')
           entry.mouth.push(dict[name]);
-        else if (/joy|happy|smile|fun/.test(n)) entry.joy.push(dict[name]);
+        else if (/fcl_all_joy|joy|smile/.test(n)) entry.joy.push(dict[name]);
       }
       if (entry.blink.length || entry.mouth.length || entry.joy.length) morphs.push(entry);
     });
@@ -432,6 +453,31 @@
     scene.add(model);
     frameModel(model);
     collectMorphs(model);
+    var maxAniso = renderer.capabilities.getMaxAnisotropy ?
+      renderer.capabilities.getMaxAnisotropy() : 1;
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+        // GLB samplers ship LINEAR/LINEAR (no mipmaps): minification
+        // shimmer reads as pixelation. All textures are POT, so enable
+        // trilinear mipmaps + anisotropy.
+        if (m.name === 'body' || m.name === 'body_op') {
+          m.transparent = false; m.depthWrite = true;
+        }
+        ['map','normalMap','emissiveMap'].forEach(function (k) {
+          var t = m[k];
+          if (!t || !t.image) return;
+          var pot = (t.image.width & (t.image.width - 1)) === 0 &&
+                    (t.image.height & (t.image.height - 1)) === 0;
+          if (pot) {
+            t.minFilter = THREE.LinearMipmapLinearFilter;
+            t.generateMipmaps = true;
+            t.anisotropy = Math.min(8, maxAniso);
+            t.needsUpdate = true;
+          }
+        });
+      });
+    });
     // Secondary-motion bones: VRM spring bones do not simulate under plain
     // GLTFLoader, so drive hair/bust/skirt bones with a damped spring fed by
     // hips motion. Preserved bone names come from the VRM export.
@@ -485,6 +531,7 @@
     });
     play('idle');
     modelLoaded = true;
+    readyState = 'ready:' + Object.keys(actions).join(',');
     notify('nyx3d-ready:' + Object.keys(actions).join(','));
   }, function (ev) {
     if (ev && ev.total) {
@@ -497,16 +544,21 @@
 
   function resize() {
     var w = window.innerWidth || 1280, h = window.innerHeight || 720;
+    // Full TV resolution: the WebView reports ~960x540 epx at DPR 2 on a
+    // 1080p TV; pixelRatio 1 rendered a quarter-res canvas stretched over
+    // the screen (the heavy pixelation Zach saw). Cap at 2 for fill cost.
+    renderer.setPixelRatio(Math.min(Math.max(window.devicePixelRatio || 1, 1), 2));
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(1);  // TV stage; keep EdgeHTML/WebGL1 fill cost low
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
   resize();
 
+  var lastFrameAt = 0;
   function tick() {
     requestAnimationFrame(tick);
+    lastFrameAt = Date.now();
     var dt = Math.min(clock.getDelta(), 0.1);
     elapsed += dt;
     if (mixer) mixer.update(dt);
@@ -516,14 +568,17 @@
       if (elapsed < turnUntil) model.rotation.y += dt * (Math.PI * 2 / 4.5);
       else model.rotation.y *= Math.pow(0.001, dt); // ease back to facing front
       // Gentle breathing bob when no clip is driving her (still model).
-      if (!current) model.position.y = Math.sin(elapsed * 1.6) * 0.008;
+      if (!current || currentName === 'idle') {
+        model.position.y = Math.sin(elapsed * 1.6) * 0.006;
+        model.rotation.z = Math.sin(elapsed * 0.55) * 0.008;
+      } else { model.position.y = 0; model.rotation.z = 0; }
     }
 
     // Blink: quick close/open every few seconds.
     if (blinkPhase < 0 && elapsed > blinkAt) blinkPhase = 0;
     if (blinkPhase >= 0) {
       blinkPhase += dt / 0.22;
-      var b = blinkPhase >= 1 ? 0 : Math.sin(Math.min(blinkPhase, 1) * Math.PI);
+      var b = blinkPhase >= 1 ? 0 : Math.sin(Math.min(blinkPhase, 1) * Math.PI) * 0.85;
       for (var i = 0; i < morphs.length; i++)
         for (var j = 0; j < morphs[i].blink.length; j++)
           morphs[i].mesh.morphTargetInfluences[morphs[i].blink[j]] = b;
@@ -534,12 +589,20 @@
     speakPhase += dt * (speaking ? 11 : 0);
     // Additive face layer: applied after mixer.update every frame, so
     // blink/mouth/expression ride over any body clip incl. big ones.
-    var mouth = speaking
-      ? Math.max(0, Math.sin(speakPhase) * 0.6 + Math.sin(speakPhase * 2.7) * 0.4) * 0.85
-      : 0;
-    for (var k = 0; k < morphs.length; k++)
+    var mouth = 0;
+    if (speaking)
+      mouth = speakLevel >= 0 ? Math.min(1, speakLevel) * 0.9
+        : Math.max(0, Math.sin(speakPhase) * 0.6 + Math.sin(speakPhase * 2.7) * 0.4) * 0.85;
+    for (var k = 0; k < morphs.length; k++) {
+      var inf = morphs[k].mesh.morphTargetInfluences;
+      for (var a2 = 0; a2 < morphs[k].all.length; a2++) {
+        var idx = morphs[k].all[a2];
+        if (morphs[k].blink.indexOf(idx) < 0 && morphs[k].mouth.indexOf(idx) < 0 &&
+            morphs[k].joy.indexOf(idx) < 0) inf[idx] = 0;
+      }
       for (var m = 0; m < morphs[k].mouth.length; m++)
-        morphs[k].mesh.morphTargetInfluences[morphs[k].mouth[m]] = mouth;
+        inf[morphs[k].mouth[m]] = mouth;
+    }
 
     // Spring secondary motion: hips velocity + idle sway drive damped
     // oscillators on hair/bust/skirt bones, applied over the clip pose.
@@ -558,11 +621,11 @@
       var q = new THREE.Quaternion(), e = new THREE.Euler();
       for (var s = 0; s < springs.length; s++) {
         var sp = springs[s];
-        var stiff = 42, damp = 5.5;
-        sp.vx += ((driveX * 0.05 + Math.sin(elapsed * 2.1 + sp.phase) * 0.012) - sp.x) * stiff * dt - sp.vx * damp * dt;
-        sp.vz += ((driveZ * 0.05 + Math.cos(elapsed * 1.8 + sp.phase) * 0.012) - sp.z) * stiff * dt - sp.vz * damp * dt;
-        sp.x = THREE.MathUtils.clamp(sp.x + sp.vx * dt, -0.28, 0.28);
-        sp.z = THREE.MathUtils.clamp(sp.z + sp.vz * dt, -0.28, 0.28);
+        var stiff = 42, damp = 9;  // was underdamped: face-adjacent chains flailed
+        sp.vx += ((driveX * 0.025 + Math.sin(elapsed * 2.1 + sp.phase) * 0.012) - sp.x) * stiff * dt - sp.vx * damp * dt;
+        sp.vz += ((driveZ * 0.025 + Math.cos(elapsed * 1.8 + sp.phase) * 0.012) - sp.z) * stiff * dt - sp.vz * damp * dt;
+        sp.x = THREE.MathUtils.clamp(sp.x + sp.vx * dt, -0.07, 0.07);
+        sp.z = THREE.MathUtils.clamp(sp.z + sp.vz * dt, -0.07, 0.07);
         e.set(sp.x, 0, sp.z);
         q.setFromEuler(e);
         sp.bone.quaternion.copy(sp.rest).multiply(q);
@@ -602,38 +665,55 @@
     try { outfit = JSON.parse(String(json || '{}')); } catch (e) { return; }
     applyOutfit(); if (panelOpen) buildPanel();
   };
+  var selIdx = 0, armA = false, navRepeatAt = 0;
   function buildPanel() {
+    var keepScroll = panelEl.scrollTop;
     panelRows = [];
-    var html = '<h3>Outfit</h3>';
+    var html = '<h3 data-sec="outfit">Outfit</h3>';
     GROUPS.forEach(function (g) {
       html += '<div class="row" data-kind="group" data-name="' + g[0] + '">' + g[0] +
         '<span class="st">' + (outfit[g[0]] !== false ? 'on' : 'off') + '</span></div>';
     });
-    html += '<h3>Animations</h3>';
+    html += '<h3 data-sec="animations">Animations</h3>';
     Object.keys(actions).sort().concat(['slow-turn']).forEach(function (n) {
       html += '<div class="row" data-kind="anim" data-name="' + n + '">' + n +
-        '<span class="st">play</span></div>';
+        '<span class="st">' + (n === currentName ? 'playing' : 'play') + '</span></div>';
     });
-    html += '<div class="row" data-kind="anim" data-name="idle">Stop (idle)' +
-      '<span class="st">stop</span></div>';
-    html += '<h3>Camera</h3>';
+    html += '<h3 data-sec="camera">Camera</h3>';
     ['FREE','INTIMATE','NEAR','ROOM'].forEach(function (n) {
       html += '<div class="row" data-kind="cam" data-name="' + n + '">' + n +
         '<span class="st">' + (camMode === n ? 'on' : '') + '</span></div>';
     });
-    html += '<h3>Colors</h3>';
+    html += '<h3 data-sec="colors">Colors</h3>';
     [['Purple',0x120a20],['Midnight',0x060a18],['Wine',0x1d0714],['Teal',0x04161a]].forEach(function (c) {
       html += '<div class="row" data-kind="color" data-name="' + c[1] + '">' + c[0] +
         '<span class="st">set</span></div>';
     });
+    html += '<h3 data-sec="settings">Settings</h3>';
+    html += '<div class="row" data-kind="phone" data-name="phone">Phone spot' +
+      '<span class="st">open</span></div>';
     html += '<div class="row" data-kind="reset" data-name="reset">Reset camera + pose' +
       '<span class="st">reset</span></div>';
-    html += '<div class="hint">Left stick: cursor · A: select · B: close · Y: panel</div>';
+    html += '<div class="hint">D-pad / stick: move &middot; A: select &middot; B: close</div>';
     panelEl.innerHTML = html;
     var rows = panelEl.getElementsByClassName('row');
     for (var i = 0; i < rows.length; i++) {
       panelRows.push(rows[i]);
       rows[i].onclick = (function (r) { return function () { activateRow(r); }; })(rows[i]);
+    }
+    if (selIdx >= panelRows.length) selIdx = panelRows.length - 1;
+    panelEl.scrollTop = keepScroll;
+    paintSel();
+  }
+  function paintSel() {
+    panelRows.forEach(function (r, i) {
+      r.className = 'row' + (i === selIdx ? ' sel' : '');
+    });
+    var r = panelRows[selIdx];
+    if (r && panelOpen) {
+      if (r.offsetTop < panelEl.scrollTop) panelEl.scrollTop = r.offsetTop - 8;
+      else if (r.offsetTop + r.offsetHeight > panelEl.scrollTop + panelEl.clientHeight)
+        panelEl.scrollTop = r.offsetTop + r.offsetHeight - panelEl.clientHeight + 8;
     }
   }
   function activateRow(r) {
@@ -646,83 +726,113 @@
     else if (kind === 'color') {
       renderer.setClearColor(parseInt(name, 10), 1);
       scene.fog.color.setHex(parseInt(name, 10));
-    } else if (kind === 'reset') {
+    } else if (kind === 'phone') { notify('nyx-phone-open'); }
+    else if (kind === 'reset') {
+      camYaw = 0; camPitch = 0;
       applyCamera('FREE'); if (model) model.rotation.y = 0; play('idle'); buildPanel();
-    } else play(name);
+    } else { play(name); buildPanel(); }
   }
-  window.nyxPanel = function () {
-    panelOpen = !panelOpen;
-    panelEl.style.display = panelOpen ? 'block' : 'none';
-    cursorEl.style.display = panelOpen ? 'block' : 'none';
-    if (panelOpen) buildPanel();
+  // One menu system: this panel. Native chrome is only the bottom bar.
+  // nyxPanel(section) opens at a section; nyxPanel('') toggles (Y button).
+  window.nyxPanel = function (section) {
+    section = String(section || '');
+    if (!section && panelOpen) { window.nyxPanelClose(); return; }
+    panelOpen = true;
+    panelEl.style.display = 'block';
+    armA = true;  // ignore the A press that opened us until it is released
+    buildPanel();
+    if (section) {
+      var h = panelEl.querySelector('[data-sec="' + section + '"]');
+      if (h) {
+        panelEl.scrollTop = Math.max(0, h.offsetTop - 8);
+        for (var i = 0; i < panelRows.length; i++)
+          if (panelRows[i].offsetTop > h.offsetTop) { selIdx = i; break; }
+        paintSel();
+      }
+    }
   };
-
-  // Virtual cursor driven by the left stick (mouse also moves it).
-  var cursorEl = document.createElement('div');
-  cursorEl.style.cssText = 'position:absolute;width:22px;height:22px;border:3px solid #ffb3d1;' +
-    'border-radius:50%;background:rgba(255,179,209,.35);display:none;pointer-events:none;z-index:9';
-  document.body.appendChild(cursorEl);
-  var curX = innerWidth * 0.8, curY = innerHeight * 0.4, padPrev = [];
-  document.addEventListener('mousemove', function (ev) { curX = ev.clientX; curY = ev.clientY; });
-  function hoverRow() {
-    var el = document.elementFromPoint(curX, curY);
-    while (el && !(el.className && String(el.className).indexOf('row') >= 0)) el = el.parentNode;
-    panelRows.forEach(function (r) { r.className = 'row' + (r === el ? ' sel' : ''); });
-    return el;
+  window.nyxPanelClose = function () {
+    if (!panelOpen) return;
+    panelOpen = false;
+    panelEl.style.display = 'none';
+    notify('nyx-panel-close');
+  };
+  var CAM_ORDER = ['FREE','INTIMATE','NEAR','ROOM'];
+  function cycleCamera(dir) {
+    var i = CAM_ORDER.indexOf(camMode);
+    applyCamera(CAM_ORDER[(i + dir + CAM_ORDER.length) % CAM_ORDER.length]);
+    toast(camMode);
   }
-  function pollPad(dt) {
+  function cycleAnim(dir) {
+    var names = Object.keys(actions).sort();
+    if (!names.length) return;
+    var i = names.indexOf(currentName);
+    play(names[(i + dir + names.length) % names.length]);
+  }
+  var padPrev = [];
+  function pollPad() {
     var pads = [];
     try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) {}
     var pad = null;
     for (var i = 0; i < pads.length; i++) if (pads[i]) { pad = pads[i]; break; }
     if (!pad) return;
-    var ax = pad.axes[0] || 0, ay = pad.axes[1] || 0, dead = 0.18;
-    if (Math.abs(ax) < dead) ax = 0;
-    if (Math.abs(ay) < dead) ay = 0;
-    if (panelOpen && (ax || ay)) {  // acceleration: speed grows with deflection^2
-      var sp = 1400 * dt;
-      curX = THREE.MathUtils.clamp(curX + ax * Math.abs(ax) * sp, 0, innerWidth - 4);
-      curY = THREE.MathUtils.clamp(curY + ay * Math.abs(ay) * sp, 0, innerHeight - 4);
-    }
     function pressed(idx) {
       var down = !!(pad.buttons[idx] && pad.buttons[idx].pressed);
       var was = !!padPrev[idx]; padPrev[idx] = down;
       return down && !was;
     }
-    if (pressed(3)) window.nyxPanel();                    // Y toggles panel
-    else if (panelOpen && pressed(1)) window.nyxPanel();  // B closes
-    else if (panelOpen && pressed(0)) activateRow(hoverRow());  // A clicks
-    if (panelOpen) {
-      cursorEl.style.left = (curX - 11) + 'px';
-      cursorEl.style.top = (curY - 11) + 'px';
-      hoverRow();
+    function held(idx) { return !!(pad.buttons[idx] && pad.buttons[idx].pressed); }
+    if (!held(0)) armA = false;
+    // Always sample every button we care about so padPrev never goes stale.
+    var pA = pressed(0), pB = pressed(1), pY = pressed(3);
+    var pLB = pressed(4), pRB = pressed(5), pLT = pressed(6), pRT = pressed(7);
+    var pUp = pressed(12), pDown = pressed(13);
+    if (pY) { window.nyxPanel(''); if (panelOpen) notify('nyx-panel-open'); return; }
+    if (pLB) cycleCamera(-1);
+    if (pRB) cycleCamera(1);
+    if (pLT) cycleAnim(-1);
+    if (pRT) cycleAnim(1);
+    // Right stick orbits the camera (FREE feels best; works in any mode).
+    var rx = pad.axes[2] || 0, ry = pad.axes[3] || 0;
+    if (Math.abs(rx) > 0.18 || Math.abs(ry) > 0.18) {
+      camYaw = THREE.MathUtils.clamp(camYaw + rx * 0.045, -1.2, 1.2);
+      camPitch = THREE.MathUtils.clamp(camPitch - ry * 0.02, -0.25, 0.35);
+      applyCamera(camMode);
     }
+    if (!panelOpen) return;
+    var now = Date.now(), ay = pad.axes[1] || 0, dir = 0;
+    if (pUp) dir = -1; else if (pDown) dir = 1;
+    else if (Math.abs(ay) > 0.6 && now >= navRepeatAt) {
+      dir = ay > 0 ? 1 : -1; navRepeatAt = now + 190;
+    }
+    if (dir) {
+      selIdx = THREE.MathUtils.clamp(selIdx + dir, 0, panelRows.length - 1);
+      paintSel();
+    }
+    if (pB) window.nyxPanelClose();
+    else if (pA && !armA) activateRow(panelRows[selIdx]);
   }
-  setInterval(function () { pollPad(1 / 60); }, 16);
-  // Apply saved outfit once the model exists (checked until loaded).
+  setInterval(pollPad, 16);
   var outfitTimer = setInterval(function () {
     if (model) { applyOutfit(); clearInterval(outfitTimer); }
   }, 500);
 
-  // Camera tabs + right icon rail, modeled on the PC companion app.
+  // Camera tabs across the top (the only in-page chrome besides the panel).
   (function buildChrome() {
     var tabs = document.getElementById('tabs');
-    ['FREE','INTIMATE','NEAR','ROOM'].forEach(function (n) {
+    CAM_ORDER.forEach(function (n) {
       var t = document.createElement('div');
       t.className = 'tab' + (n === camMode ? ' sel' : ''); t.textContent = n;
       t.onclick = function () { applyCamera(n); };
       tabs.appendChild(t);
     });
-    var rail = document.getElementById('rail');
-    [['\uD83D\uDC57','Outfit'],['\uD83C\uDFAC','Animations'],['\uD83D\uDCF7','Camera'],
-     ['\uD83C\uDFA8','Colors'],['\u21BA','Reset']].forEach(function (r) {
-      var b = document.createElement('div');
-      b.className = 'ric'; b.textContent = r[0]; b.title = r[1];
-      b.onclick = function () { if (!panelOpen) window.nyxPanel(); };
-      rail.appendChild(b);
-    });
   })();
   tick();
+  // EdgeHTML may stall requestAnimationFrame when the WebView lacks focus;
+  // a watchdog keeps her animating (mixer, blink, mouth) regardless.
+  setInterval(function () {
+    if (Date.now() - lastFrameAt > 120) tick();
+  }, 50);
 })();
 </script>
 </body>
