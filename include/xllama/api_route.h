@@ -33,16 +33,19 @@ enum class ApiRoute {
     ImagesGenerations,
     AudioTranscriptions,
     Rerank,
-    Animations,       // GET /api/animations: bundled + LocalState clips
-    AnimationsUpload, // POST /api/animations?name=<file>: raw .vrma/.glb body
-    AnimationsDelete, // DELETE /api/animations?name=<file>: local clips only
-    AnimationsFile,   // GET /api/animations/file?name=<file>: raw local bytes
-    NyxStatus,        // GET /api/nyx/status: hot-update state (nyx_hot_update.h)
-    NyxReload,        // POST /api/nyx/reload: touch nyx-reload.txt
-    NyxPersona,       // GET /api/nyx/persona: stored persona text, or empty
-    NyxPersonaPut,    // PUT /api/nyx/persona: replace it, then touch reload
-    NyxUpdate,        // GET /api/nyx/update: stored update notice, or 404
-    NyxUpdatePut,     // PUT /api/nyx/update: store a notice, then touch reload
+    Animations,        // GET /api/animations: bundled + LocalState clips
+    AnimationsUpload,  // POST /api/animations?name=<file>: raw .vrma/.glb body
+    AnimationsDelete,  // DELETE /api/animations?name=<file>: local clips only
+    AnimationsFile,    // GET /api/animations/file?name=<file>: raw local bytes
+    NyxStatus,         // GET /api/nyx/status: hot-update state (nyx_hot_update.h)
+    NyxReload,         // POST /api/nyx/reload: touch nyx-reload.txt
+    NyxPersona,        // GET /api/nyx/persona: stored persona text, or empty
+    NyxPersonaPut,     // PUT /api/nyx/persona: replace it, then touch reload
+    NyxUpdate,         // GET /api/nyx/update: stored update notice, or 404
+    NyxUpdatePut,      // PUT /api/nyx/update: store a notice, then touch reload
+    NyxRenderer,       // GET /api/nyx/renderer?name=<file>: override bytes, or 404
+    NyxRendererPut,    // PUT /api/nyx/renderer?name=<file>: patch one renderer file
+    NyxRendererDelete, // DELETE /api/nyx/renderer?name=<file>: back to baked file
 };
 
 struct ApiRouteEntry {
@@ -86,6 +89,9 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"PUT", "/api/nyx/persona", ApiRoute::NyxPersonaPut},
     {"GET", "/api/nyx/update", ApiRoute::NyxUpdate},
     {"PUT", "/api/nyx/update", ApiRoute::NyxUpdatePut},
+    {"GET", "/api/nyx/renderer", ApiRoute::NyxRenderer},
+    {"PUT", "/api/nyx/renderer", ApiRoute::NyxRendererPut},
+    {"DELETE", "/api/nyx/renderer", ApiRoute::NyxRendererDelete},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

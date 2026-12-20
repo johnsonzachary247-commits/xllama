@@ -12,11 +12,14 @@
 
 #include "xllama/json_utils.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace xllama {
 
@@ -30,6 +33,35 @@ inline constexpr std::string_view kNyxUpdateFile = "nyx-update.json";
 // way cannot make a reply unbounded.
 inline constexpr std::size_t kNyxPersonaMaxBytes = 16384;
 inline constexpr std::size_t kNyxUpdateMaxBytes = 4096;
+
+// Renderer patch route: the four files the 3D stage loads. A file stored in
+// LocalState\nyx-renderer\ shadows the package-baked Assets file of the same
+// name (the WebView's stream resolver checks the override first), so a
+// renderer fix is a small LAN PUT, not a new package. Only these exact
+// names are accepted — no other path can be written through the route —
+// and each has its own cap, also the largest override the resolver serves.
+inline constexpr std::string_view kNyxRendererDir = "nyx-renderer";
+inline constexpr std::string_view kNyxRendererStateFile = "nyx-renderer-state.txt";
+inline constexpr std::string_view kNyxRendererMarkerFile = "patch.txt";
+
+struct NyxRendererFile {
+    std::string_view name;
+    std::size_t max_bytes;
+};
+inline constexpr std::array<NyxRendererFile, 4> kNyxRendererFiles = {{
+    {"nyx3d.html", 512 * 1024},
+    {"three.min.js", 2 * 1024 * 1024},
+    {"GLTFLoader.js", 1024 * 1024},
+    {"nyx-model.glb", 32 * 1024 * 1024},
+}};
+
+// The cap for one patchable renderer file, or nullopt for any other name.
+inline std::optional<std::size_t> nyx_renderer_file_cap(std::string_view name) {
+    for (const auto& file : kNyxRendererFiles)
+        if (file.name == name)
+            return file.max_bytes;
+    return std::nullopt;
+}
 
 // The Nyx brain download (catalogue entry qwen3-4b-uncensored), at
 // LocalState\models\<dir>\<file>. GET /api/nyx/status reports whether it is
@@ -234,22 +266,41 @@ struct NyxHotStatus {
     bool update_present = false;
     std::string update_version;
     bool brain_qwen_present = false;
+    // Renderer stage: last state the Nyx page recorded ("loading",
+    // "ready:<clips>", "error:<detail>", "navigation-failed", empty when
+    // Nyx mode was never entered) and the LocalState overrides in force.
+    std::string renderer_state;
+    std::vector<std::pair<std::string, std::uint64_t>> renderer_overrides;
 };
 
 inline std::string nyx_status_json(const NyxHotStatus& status) {
-    std::string out = "{\"ok\":true,\"animations\":{\"bundled\":" +
-                      std::to_string(status.animations_bundled) +
-                      ",\"local\":" + std::to_string(status.animations_local) +
-                      ",\"total\":" + std::to_string(status.animations_total) +
-                      "},\"persona_present\":" + (status.persona_present ? "true" : "false") +
-                      ",\"update_notice\":{\"present\":" +
-                      (status.update_present ? "true" : "false");
+    std::string out =
+        "{\"ok\":true,\"animations\":{\"bundled\":" + std::to_string(status.animations_bundled) +
+        ",\"local\":" + std::to_string(status.animations_local) +
+        ",\"total\":" + std::to_string(status.animations_total) +
+        "},\"persona_present\":" + (status.persona_present ? "true" : "false") +
+        ",\"update_notice\":{\"present\":" + (status.update_present ? "true" : "false");
     if (status.update_present && !status.update_version.empty())
         out += ",\"version\":\"" + json_escape(status.update_version) + "\"";
     out += "},\"brain_qwen_present\":";
     out += status.brain_qwen_present ? "true" : "false";
-    out += "}";
+    out +=
+        ",\"renderer\":{\"state\":\"" + json_escape(status.renderer_state) + "\",\"overrides\":[";
+    bool first = true;
+    for (const auto& [name, bytes] : status.renderer_overrides) {
+        if (!first)
+            out += ",";
+        first = false;
+        out += "{\"name\":\"" + json_escape(name) + "\",\"bytes\":" + std::to_string(bytes) + "}";
+    }
+    out += "]}}";
     return out;
+}
+
+// The PUT/DELETE /api/nyx/renderer success body.
+inline std::string nyx_renderer_ok_json(std::string_view name, std::uint64_t bytes) {
+    return "{\"ok\":true,\"name\":\"" + json_escape(std::string(name)) +
+           "\",\"bytes\":" + std::to_string(bytes) + "}";
 }
 
 // The POST /api/nyx/reload success body; `marker` is the reload file's new

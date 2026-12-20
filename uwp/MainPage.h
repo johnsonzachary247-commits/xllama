@@ -112,12 +112,16 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::fire_and_forget SpeakNyxAsync(std::wstring text);
     void SetNyxSpeaking(bool speaking); // portrait mouth-pulse timer
     // 3D renderer (Assets/nyx3d.html in legacy WebView; WebView2 in a Game
-    // package bugchecks Series S). Picture stays as fallback until JS
-    // notifies ready; any failure falls back to the picture.
+    // package bugchecks Series S), served through a stream resolver so a
+    // LocalState\nyx-renderer override shadows the baked file (LAN patch
+    // route, nyx_hot_update.h). Failures surface on the status line and in
+    // nyx-renderer-state.txt instead of silently collapsing to the picture.
+    void NavigateNyxRenderer();
+    void WriteNyxRendererState(std::string const& state);
     void Nyx3dScript(std::wstring const& fn, std::wstring const& arg);
     winrt::fire_and_forget Nyx3dScriptAsync(std::wstring fn, std::wstring arg);
     winrt::fire_and_forget Nyx3dLoadLocalClipsAsync(); // LocalState\animations -> JS
-    void ResumeNyxListening(); // conversation loop back to the mic
+    void ResumeNyxListening();                         // conversation loop back to the mic
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
@@ -356,7 +360,9 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxOutfitButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
+    winrt::Windows::Web::IUriToStreamResolver m_nyxResolver{nullptr};
     bool m_nyx3d_ready{false};
+    std::string m_nyx_renderer_marker_seen;
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxReloadTimer{nullptr};
     std::string m_nyx_reload_seen;

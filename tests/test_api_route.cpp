@@ -67,6 +67,10 @@ TEST_CASE("api route: every documented method and path reaches its handler") {
     CHECK(resolve_api_route("GET", "/api/nyx/update") == ApiRoute::NyxUpdate);
     CHECK(resolve_api_route("PUT", "/api/nyx/update") == ApiRoute::NyxUpdatePut);
     CHECK(resolve_api_route("POST", "/api/nyx/update") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx/renderer") == ApiRoute::NyxRenderer);
+    CHECK(resolve_api_route("PUT", "/api/nyx/renderer") == ApiRoute::NyxRendererPut);
+    CHECK(resolve_api_route("DELETE", "/api/nyx/renderer") == ApiRoute::NyxRendererDelete);
+    CHECK(resolve_api_route("POST", "/api/nyx/renderer") == ApiRoute::NotFound);
     CHECK(resolve_api_route("GET", "/api/nyx") == ApiRoute::NotFound);
     CHECK(resolve_api_route("GET", "/api/nyx/status/") == ApiRoute::NotFound);
 }
@@ -116,9 +120,8 @@ TEST_CASE("api route: a query string is gone before the route is resolved") {
 }
 
 TEST_CASE("api route: an animation upload carries its file name in the query") {
-    const std::string req =
-        "POST /api/animations?name=wave.vrma HTTP/1.1\r\nHost: xbox\r\n"
-        "Content-Length: 4\r\n\r\n....";
+    const std::string req = "POST /api/animations?name=wave.vrma HTTP/1.1\r\nHost: xbox\r\n"
+                            "Content-Length: 4\r\n\r\n....";
     const xllama::HttpHead head = xllama::parse_http_head(req);
     REQUIRE(head.status == 0);
     CHECK(resolve_api_route(head.method, head.path) == ApiRoute::AnimationsUpload);
@@ -200,19 +203,12 @@ TEST_CASE("nyx hot update: an update notice needs version and url strings") {
     REQUIRE(escaped);
     CHECK(escaped->version == "1.16.0!");
 
-    for (const char* body : {"",
-                             "{}",
-                             "{\"version\":\"1\"}",
-                             "{\"url\":\"u\"}",
-                             "{\"version\":\"\",\"url\":\"u\"}",
-                             "{\"version\":\"1\",\"url\":\"\"}",
-                             "{\"version\":1,\"url\":\"u\"}",
-                             "{\"version\":\"1\",\"url\":null}",
-                             "{\"version\":\"1\",\"url\":\"u\"} trailing",
-                             "{\"version\":\"1\",\"url\":\"u\",}",
-                             "[{\"version\":\"1\",\"url\":\"u\"}]",
-                             "{\"version\":\"1\",\"url\":\"u\"",
-                             "not json"}) {
+    for (const char* body :
+         {"", "{}", "{\"version\":\"1\"}", "{\"url\":\"u\"}", "{\"version\":\"\",\"url\":\"u\"}",
+          "{\"version\":\"1\",\"url\":\"\"}", "{\"version\":1,\"url\":\"u\"}",
+          "{\"version\":\"1\",\"url\":null}", "{\"version\":\"1\",\"url\":\"u\"} trailing",
+          "{\"version\":\"1\",\"url\":\"u\",}", "[{\"version\":\"1\",\"url\":\"u\"}]",
+          "{\"version\":\"1\",\"url\":\"u\"", "not json"}) {
         CAPTURE(body);
         CHECK_FALSE(xllama::nyx_parse_update_notice(body));
     }
@@ -231,7 +227,8 @@ TEST_CASE("nyx hot update: the status body names every field") {
     CHECK(xllama::nyx_status_json(status) ==
           "{\"ok\":true,\"animations\":{\"bundled\":12,\"local\":0,\"total\":0},"
           "\"persona_present\":false,\"update_notice\":{\"present\":false},"
-          "\"brain_qwen_present\":false}");
+          "\"brain_qwen_present\":false,"
+          "\"renderer\":{\"state\":\"\",\"overrides\":[]}}");
 
     status.animations_local = 3;
     status.animations_total = 14; // one local clip shadows a bundled name
@@ -239,14 +236,32 @@ TEST_CASE("nyx hot update: the status body names every field") {
     status.update_present = true;
     status.update_version = "1.16.0";
     status.brain_qwen_present = true;
+    status.renderer_state = "error:load boom";
+    status.renderer_overrides = {{"nyx3d.html", 1234}};
     CHECK(xllama::nyx_status_json(status) ==
           "{\"ok\":true,\"animations\":{\"bundled\":12,\"local\":3,\"total\":14},"
           "\"persona_present\":true,"
           "\"update_notice\":{\"present\":true,\"version\":\"1.16.0\"},"
-          "\"brain_qwen_present\":true}");
+          "\"brain_qwen_present\":true,"
+          "\"renderer\":{\"state\":\"error:load boom\","
+          "\"overrides\":[{\"name\":\"nyx3d.html\",\"bytes\":1234}]}}");
 
     // A stored notice that does not parse is present without a version.
     status.update_version.clear();
-    CHECK(xllama::nyx_status_json(status).find(
-              "\"update_notice\":{\"present\":true}") != std::string::npos);
+    CHECK(xllama::nyx_status_json(status).find("\"update_notice\":{\"present\":true}") !=
+          std::string::npos);
+}
+
+TEST_CASE("nyx renderer patch: only the four stage files, each capped") {
+    CHECK(xllama::nyx_renderer_file_cap("nyx3d.html") == 512 * 1024);
+    CHECK(xllama::nyx_renderer_file_cap("three.min.js") == 2 * 1024 * 1024);
+    CHECK(xllama::nyx_renderer_file_cap("GLTFLoader.js") == 1024 * 1024);
+    CHECK(xllama::nyx_renderer_file_cap("nyx-model.glb") == 32 * 1024 * 1024);
+    for (const char* name : {"", "nyx.png", "../nyx3d.html", "Assets/nyx3d.html", "NYX3D.HTML",
+                             "patch.txt", "nyx3d.html "}) {
+        CAPTURE(name);
+        CHECK_FALSE(xllama::nyx_renderer_file_cap(name));
+    }
+    CHECK(xllama::nyx_renderer_ok_json("nyx3d.html", 42) ==
+          "{\"ok\":true,\"name\":\"nyx3d.html\",\"bytes\":42}");
 }

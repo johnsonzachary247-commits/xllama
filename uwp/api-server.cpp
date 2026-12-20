@@ -248,9 +248,9 @@ HttpRequest read_request(StreamSocket const& socket) {
         req.error = head.error;
         return req;
     }
-    const bool animation_upload =
-        ::xllama::resolve_api_route(head.method, head.path) ==
-        ::xllama::ApiRoute::AnimationsUpload;
+    const ::xllama::ApiRoute head_route = ::xllama::resolve_api_route(head.method, head.path);
+    const bool animation_upload = head_route == ::xllama::ApiRoute::AnimationsUpload ||
+                                  head_route == ::xllama::ApiRoute::NyxRendererPut;
     if (head.content_length > ::xllama::kHttpMaxBody && !animation_upload) {
         req.status = 413;
         req.error = "request body too large";
@@ -267,9 +267,8 @@ HttpRequest read_request(StreamSocket const& socket) {
 
     // An upload is up to four framing-cap bodies, so it gets four deadlines:
     // at the ~5 Mbit/s floor kHttpBodyDeadline assumes, 32 MiB needs ~54 s.
-    const auto body_deadline =
-        clock::now() + (animation_upload ? 4 * ::xllama::kHttpBodyDeadline
-                                         : ::xllama::kHttpBodyDeadline);
+    const auto body_deadline = clock::now() + (animation_upload ? 4 * ::xllama::kHttpBodyDeadline
+                                                                : ::xllama::kHttpBodyDeadline);
     while (data.size() - head.body_start < head.content_length) {
         const int64_t got = load(body_deadline);
         if (got < 0)
@@ -2798,8 +2797,7 @@ bool ensure_animations_dir(const std::filesystem::path& dir) {
 // The local rows of the catalog: regular files whose names the routes accept.
 // Anything else in the folder (a staging file, a note) is not a clip and is
 // left unlisted.
-std::vector<::xllama::NyxAnimationEntry> local_animation_entries(
-    const std::filesystem::path& dir) {
+std::vector<::xllama::NyxAnimationEntry> local_animation_entries(const std::filesystem::path& dir) {
     std::vector<::xllama::NyxAnimationEntry> entries;
     std::error_code ec;
     for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
@@ -2812,8 +2810,7 @@ std::vector<::xllama::NyxAnimationEntry> local_animation_entries(
         const std::uint64_t bytes = item.file_size(item_ec);
         if (item_ec)
             continue;
-        entries.push_back(
-            {::xllama::nyx_animation_stem(file), file, bytes, "local"});
+        entries.push_back({::xllama::nyx_animation_stem(file), file, bytes, "local"});
     }
     return entries;
 }
@@ -2859,14 +2856,12 @@ std::atomic<std::uint64_t> g_nyx_reload_counter{0};
 // half-written. The caller holds g_nyx_content_mtx. False when the write
 // fails; `marker` then stays empty.
 bool touch_nyx_reload(std::string* marker = nullptr) {
-    const std::int64_t unix_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    const std::string content =
-        ::xllama::nyx_reload_marker(unix_ms, ++g_nyx_reload_counter);
-    if (!::xllama::replace_file_bytes(
-            local_root() / std::string(::xllama::kNyxReloadFile), content))
+    const std::int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+    const std::string content = ::xllama::nyx_reload_marker(unix_ms, ++g_nyx_reload_counter);
+    if (!::xllama::replace_file_bytes(local_root() / std::string(::xllama::kNyxReloadFile),
+                                      content))
         return false;
     if (marker)
         *marker = content.substr(0, content.size() - 1); // without the newline
@@ -2879,12 +2874,10 @@ bool touch_nyx_reload(std::string* marker = nullptr) {
 bool touch_nyx_reload_or_500(StreamSocket const& socket, const std::string& what) {
     if (touch_nyx_reload())
         return true;
-    ::xllama::log_output("[xllama] api: " + what +
-                         " but could not write nyx-reload.txt\n");
+    ::xllama::log_output("[xllama] api: " + what + " but could not write nyx-reload.txt\n");
     write_response(socket, "500 Internal Server Error",
-                   ollama_error_json(what +
-                                     " but could not write nyx-reload.txt; "
-                                     "POST /api/nyx/reload to retry the reload"));
+                   ollama_error_json(what + " but could not write nyx-reload.txt; "
+                                            "POST /api/nyx/reload to retry the reload"));
     return false;
 }
 
@@ -2892,13 +2885,11 @@ bool touch_nyx_reload_or_500(StreamSocket const& socket, const std::string& what
 // file there; TooLarge is a file placed some other way past the PUT cap.
 enum class NyxFileRead { Ok, Absent, TooLarge, Failed };
 
-NyxFileRead read_nyx_file(const std::filesystem::path& path, std::size_t cap,
-                          std::string& out) {
+NyxFileRead read_nyx_file(const std::filesystem::path& path, std::size_t cap, std::string& out) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {
         std::error_code exists_ec;
-        return std::filesystem::exists(path, exists_ec) ? NyxFileRead::Failed
-                                                        : NyxFileRead::Absent;
+        return std::filesystem::exists(path, exists_ec) ? NyxFileRead::Failed : NyxFileRead::Absent;
     }
     const std::uint64_t bytes = std::filesystem::file_size(path, ec);
     if (ec)
@@ -2923,8 +2914,8 @@ NyxFileRead read_nyx_file(const std::filesystem::path& path, std::size_t cap,
 // is not a downloaded brain.
 bool nyx_file_present(const std::filesystem::path& path) {
     std::error_code ec;
-    return std::filesystem::is_regular_file(path, ec) &&
-           std::filesystem::file_size(path, ec) > 0 && !ec;
+    return std::filesystem::is_regular_file(path, ec) && std::filesystem::file_size(path, ec) > 0 &&
+           !ec;
 }
 
 // GET /api/animations: bundled clips merged with LocalState\animations\.
@@ -2975,8 +2966,7 @@ void handle_animations_upload(StreamSocket const& socket, const HttpRequest& req
                          std::to_string(req.body.size()) + " bytes)\n");
     if (!touch_nyx_reload_or_500(socket, "animation uploaded"))
         return;
-    write_response(socket, "200 OK",
-                   ::xllama::nyx_animation_ok_json(file, req.body.size()));
+    write_response(socket, "200 OK", ::xllama::nyx_animation_ok_json(file, req.body.size()));
 }
 
 // DELETE /api/animations?name=<file>: remove one local clip. A bundled clip
@@ -3046,8 +3036,146 @@ void handle_animations_file(StreamSocket const& socket, const HttpRequest& req) 
                        ollama_error_json("could not read animations\\" + file));
         return;
     }
-    write_raw_bytes(socket,
-                    ::xllama::http_response("200 OK", "application/octet-stream", body));
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "application/octet-stream", body));
+}
+
+// Renderer patch route (/api/nyx/renderer, nyx_hot_update.h): one of the
+// four stage files, stored in LocalState\nyx-renderer\ where the WebView's
+// stream resolver prefers it over the package-baked Assets file. A renderer
+// fix is then a small LAN PUT the running page picks up on its next poll
+// (the marker file below), not a new 900 MB package.
+std::filesystem::path renderer_dir() {
+    return local_root() / std::string(::xllama::kNyxRendererDir);
+}
+
+// The validated `name` of a renderer request, or empty after answering 400.
+// Only the four exact stage file names pass (nyx_renderer_file_cap), so no
+// accepted name can point outside LocalState\nyx-renderer\.
+std::string renderer_request_file(StreamSocket const& socket, const HttpRequest& req,
+                                  std::size_t& cap) {
+    const std::optional<std::string> name = ::xllama::nyx_animation_query_name(req.query);
+    if (!name) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("missing name query parameter, as "
+                                         "?name=nyx3d.html"));
+        return {};
+    }
+    const std::optional<std::size_t> file_cap = ::xllama::nyx_renderer_file_cap(*name);
+    if (!file_cap) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("invalid renderer file '" + *name +
+                                         "': one of nyx3d.html, three.min.js, "
+                                         "GLTFLoader.js, nyx-model.glb"));
+        return {};
+    }
+    cap = *file_cap;
+    return *name;
+}
+
+// Rewrite nyx-renderer\patch.txt so the Nyx page's poll re-navigates the
+// stage with the new override. Written before the reload touch; the page
+// checks the marker on every poll, independent of the reload file. The
+// caller holds g_nyx_content_mtx.
+bool write_renderer_marker() {
+    const std::int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+    return ::xllama::replace_file_bytes(
+        renderer_dir() / std::string(::xllama::kNyxRendererMarkerFile),
+        ::xllama::nyx_reload_marker(unix_ms, ++g_nyx_reload_counter));
+}
+
+// PUT /api/nyx/renderer?name=<file>: store one override file (raw bytes,
+// per-file cap), then signal the page to re-navigate the stage.
+void handle_nyx_renderer_put(StreamSocket const& socket, const HttpRequest& req) {
+    std::size_t cap = 0;
+    const std::string file = renderer_request_file(socket, req, cap);
+    if (file.empty())
+        return;
+    if (req.body.empty()) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("empty body: send the raw file bytes"));
+        return;
+    }
+    if (req.body.size() > cap) {
+        write_response(
+            socket, "413 Payload Too Large",
+            ollama_error_json("renderer file larger than " + std::to_string(cap) + " bytes"));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    if (!ensure_animations_dir(renderer_dir())) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not create LocalState\\nyx-renderer"));
+        return;
+    }
+    if (!::xllama::replace_file_bytes(renderer_dir() / file, req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write nyx-renderer\\" + file));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: renderer patch " + file + " (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "renderer patch stored"))
+        return;
+    write_response(socket, "200 OK", ::xllama::nyx_renderer_ok_json(file, req.body.size()));
+}
+
+// DELETE /api/nyx/renderer?name=<file>: remove one override, back to the
+// package-baked file, and signal the page to re-navigate the stage.
+void handle_nyx_renderer_delete(StreamSocket const& socket, const HttpRequest& req) {
+    std::size_t cap = 0;
+    const std::string file = renderer_request_file(socket, req, cap);
+    if (file.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    const std::filesystem::path path = renderer_dir() / file;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        write_response(socket, "404 Not Found",
+                       ollama_error_json("no renderer override '" + file + "'"));
+        return;
+    }
+    const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+    if (ec || !std::filesystem::remove(path, ec)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not remove nyx-renderer\\" + file));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: renderer override removed " + file + "\n");
+    if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "renderer override removed"))
+        return;
+    write_response(socket, "200 OK", ::xllama::nyx_renderer_ok_json(file, bytes));
+}
+
+// GET /api/nyx/renderer?name=<file>: one override's raw bytes, so tooling
+// can round-trip a patch and verify what the console holds. No override
+// (the baked file is in force) is 404.
+void handle_nyx_renderer_get(StreamSocket const& socket, const HttpRequest& req) {
+    std::size_t cap = 0;
+    const std::string file = renderer_request_file(socket, req, cap);
+    if (file.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::string body;
+    switch (read_nyx_file(renderer_dir() / file, cap, body)) {
+    case NyxFileRead::Absent:
+        write_response(socket, "404 Not Found",
+                       ollama_error_json("no renderer override '" + file + "'"));
+        return;
+    case NyxFileRead::TooLarge:
+        write_response(
+            socket, "413 Payload Too Large",
+            ollama_error_json("renderer override larger than " + std::to_string(cap) + " bytes"));
+        return;
+    case NyxFileRead::Failed:
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not read nyx-renderer\\" + file));
+        return;
+    case NyxFileRead::Ok:
+        break;
+    }
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "application/octet-stream", body));
 }
 
 // GET /api/nyx/status: the hot-update state in one reply (nyx_hot_update.h).
@@ -3063,29 +3191,43 @@ void handle_nyx_status(StreamSocket const& socket) {
     std::size_t shadowed = 0;
     for (const std::string_view name : ::xllama::kNyxBundledAnimations) {
         if (std::any_of(local.begin(), local.end(),
-                        [name](const ::xllama::NyxAnimationEntry& e) {
-                            return e.name == name;
-                        }))
+                        [name](const ::xllama::NyxAnimationEntry& e) { return e.name == name; }))
             ++shadowed;
     }
     status.animations_total = status.animations_bundled - shadowed + status.animations_local;
     status.persona_present =
         nyx_file_present(local_root() / std::string(::xllama::kNyxPersonaFile));
-    const std::filesystem::path update_path =
-        local_root() / std::string(::xllama::kNyxUpdateFile);
+    const std::filesystem::path update_path = local_root() / std::string(::xllama::kNyxUpdateFile);
     status.update_present = nyx_file_present(update_path);
     if (status.update_present) {
         std::string body;
-        if (read_nyx_file(update_path, ::xllama::kNyxUpdateMaxBytes, body) ==
-            NyxFileRead::Ok) {
+        if (read_nyx_file(update_path, ::xllama::kNyxUpdateMaxBytes, body) == NyxFileRead::Ok) {
             if (const auto notice = ::xllama::nyx_parse_update_notice(body))
                 status.update_version = notice->version;
         }
     }
     status.brain_qwen_present =
-        nyx_file_present(local_root() / "models" /
-                         std::string(::xllama::kNyxBrainModelDir) /
+        nyx_file_present(local_root() / "models" / std::string(::xllama::kNyxBrainModelDir) /
                          std::string(::xllama::kNyxBrainModelFile));
+    {
+        std::string state;
+        if (read_nyx_file(local_root() / std::string(::xllama::kNyxRendererStateFile), 4096,
+                          state) == NyxFileRead::Ok) {
+            const std::size_t nl = state.find('\n');
+            status.renderer_state = state.substr(0, nl);
+            if (!status.renderer_state.empty() && status.renderer_state.back() == '\r')
+                status.renderer_state.pop_back();
+        }
+        for (const auto& file : ::xllama::kNyxRendererFiles) {
+            std::error_code ec;
+            const std::filesystem::path path = renderer_dir() / std::string(file.name);
+            if (std::filesystem::is_regular_file(path, ec)) {
+                const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+                if (!ec && bytes > 0)
+                    status.renderer_overrides.emplace_back(std::string(file.name), bytes);
+            }
+        }
+    }
     write_response(socket, "200 OK", ::xllama::nyx_status_json(status));
 }
 
@@ -3112,8 +3254,7 @@ void handle_nyx_persona_get(StreamSocket const& socket) {
     switch (read_nyx_file(local_root() / std::string(::xllama::kNyxPersonaFile),
                           ::xllama::kNyxPersonaMaxBytes, body)) {
     case NyxFileRead::Absent:
-        write_raw_bytes(socket,
-                        ::xllama::http_response("200 OK", "text/plain; charset=utf-8", ""));
+        write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/plain; charset=utf-8", ""));
         return;
     case NyxFileRead::TooLarge:
         write_response(socket, "413 Payload Too Large",
@@ -3126,8 +3267,7 @@ void handle_nyx_persona_get(StreamSocket const& socket) {
     case NyxFileRead::Ok:
         break;
     }
-    write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/plain; charset=utf-8",
-                                                    body));
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/plain; charset=utf-8", body));
 }
 
 // PUT /api/nyx/persona: replace the persona notes with the raw body (at
@@ -3140,14 +3280,14 @@ void handle_nyx_persona_put(StreamSocket const& socket, const HttpRequest& req) 
         return;
     }
     std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
-    if (!::xllama::replace_file_bytes(
-            local_root() / std::string(::xllama::kNyxPersonaFile), req.body)) {
+    if (!::xllama::replace_file_bytes(local_root() / std::string(::xllama::kNyxPersonaFile),
+                                      req.body)) {
         write_response(socket, "500 Internal Server Error",
                        ollama_error_json("could not write nyx-persona.txt"));
         return;
     }
-    ::xllama::log_output("[xllama] api: nyx persona updated (" +
-                         std::to_string(req.body.size()) + " bytes)\n");
+    ::xllama::log_output("[xllama] api: nyx persona updated (" + std::to_string(req.body.size()) +
+                         " bytes)\n");
     if (!touch_nyx_reload_or_500(socket, "persona stored"))
         return;
     write_response(socket, "200 OK", ::xllama::nyx_persona_ok_json(req.body.size()));
@@ -3161,8 +3301,7 @@ void handle_nyx_update_get(StreamSocket const& socket) {
     switch (read_nyx_file(local_root() / std::string(::xllama::kNyxUpdateFile),
                           ::xllama::kNyxUpdateMaxBytes, body)) {
     case NyxFileRead::Absent:
-        write_response(socket, "404 Not Found",
-                       ollama_error_json("no update notice stored"));
+        write_response(socket, "404 Not Found", ollama_error_json("no update notice stored"));
         return;
     case NyxFileRead::TooLarge:
         write_response(socket, "413 Payload Too Large",
@@ -3176,12 +3315,10 @@ void handle_nyx_update_get(StreamSocket const& socket) {
         break;
     }
     if (body.empty()) {
-        write_response(socket, "404 Not Found",
-                       ollama_error_json("no update notice stored"));
+        write_response(socket, "404 Not Found", ollama_error_json("no update notice stored"));
         return;
     }
-    write_raw_bytes(socket,
-                    ::xllama::http_response("200 OK", "application/json", body));
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "application/json", body));
 }
 
 // PUT /api/nyx/update: store an update notice (at most 4 KiB of JSON with
@@ -3204,14 +3341,14 @@ void handle_nyx_update_put(StreamSocket const& socket, const HttpRequest& req) {
         return;
     }
     std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
-    if (!::xllama::replace_file_bytes(
-            local_root() / std::string(::xllama::kNyxUpdateFile), req.body)) {
+    if (!::xllama::replace_file_bytes(local_root() / std::string(::xllama::kNyxUpdateFile),
+                                      req.body)) {
         write_response(socket, "500 Internal Server Error",
                        ollama_error_json("could not write nyx-update.json"));
         return;
     }
-    ::xllama::log_output("[xllama] api: nyx update notice stored (version " +
-                         notice->version + ")\n");
+    ::xllama::log_output("[xllama] api: nyx update notice stored (version " + notice->version +
+                         ")\n");
     if (!touch_nyx_reload_or_500(socket, "update notice stored"))
         return;
     write_response(socket, "200 OK",
@@ -3410,6 +3547,18 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxUpdatePut) {
             handle_nyx_update_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxRenderer) {
+            handle_nyx_renderer_get(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxRendererPut) {
+            handle_nyx_renderer_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxRendererDelete) {
+            handle_nyx_renderer_delete(socket, req);
             return;
         }
 

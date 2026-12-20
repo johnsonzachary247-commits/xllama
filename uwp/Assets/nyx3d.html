@@ -33,19 +33,35 @@
 (function () {
   var dbgEl = document.getElementById('dbg');
   var debug = /[?&]debug/.test(location.search);
+  var modelLoaded = false;
   function dbg(s) { if (debug) { dbgEl.style.display = 'block'; dbgEl.textContent += s + '\n'; } }
   function notify(s) {
     dbg(s);
     try { if (window.external && window.external.notify) window.external.notify(s); } catch (e) {}
   }
-  window.onerror = function (m) { notify('nyx3d-error:' + m); };
+  // Fatal-for-this-attempt errors stay on screen (the host keeps the stage
+  // visible and repeats the text on its status line + LAN status), so a
+  // fallback is never a silent picture again.
+  function showError(s) {
+    dbgEl.style.display = 'block';
+    dbgEl.style.fontSize = '22px';
+    dbgEl.textContent = 'Nyx 3D error: ' + s;
+    notify('nyx3d-error:' + s);
+  }
+  // A JS error before the model loads is fatal; after ready it is a note —
+  // one bad clip or tick must not tear the whole stage down.
+  window.onerror = function (m) {
+    if (modelLoaded) notify('nyx3d-warn:js ' + m);
+    else showError('js ' + m);
+    return true;
+  };
 
   var canvas = document.getElementById('c');
   var renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: false });
   } catch (e) {
-    notify('nyx3d-error:webgl ' + e);
+    showError('webgl ' + e);
     return;
   }
   renderer.setClearColor(0x120a20, 1);
@@ -179,7 +195,16 @@
   function parseGLB(buf) {
     var dv = new DataView(buf);
     var jsonLen = dv.getUint32(12, true);
-    var json = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
+    var jsonBytes = new Uint8Array(buf, 20, jsonLen), jsonText;
+    if (typeof TextDecoder !== 'undefined') {
+      jsonText = new TextDecoder('utf-8').decode(jsonBytes);
+    } else {  // EdgeHTML fallback: chunked String.fromCharCode + UTF-8 decode
+      var raw = '';
+      for (var i = 0; i < jsonBytes.length; i += 8192)
+        raw += String.fromCharCode.apply(null, jsonBytes.subarray(i, i + 8192));
+      jsonText = decodeURIComponent(escape(raw));
+    }
+    var json = JSON.parse(jsonText);
     var binOff = 20 + jsonLen;
     var binLen = dv.getUint32(binOff, true);
     return { json: json, bin: new Uint8Array(buf, binOff + 8, binLen) };
@@ -354,9 +379,9 @@
           actions[idx === 0 ? name : clip.name] = mixer.clipAction(clip);
         });
         notify('nyx3d-clip:' + name);
-      }, function (err) { notify('nyx3d-error:clip ' + name + ' ' + err); });
+      }, function (err) { notify('nyx3d-warn:clip ' + name + ' ' + err); });
     } catch (e) {
-      notify('nyx3d-error:clip ' + name + ' ' + e.message);
+      notify('nyx3d-warn:clip ' + name + ' ' + e.message);
     }
   };
   window.nyxClips = function () { return Object.keys(actions).join(','); };
@@ -370,6 +395,7 @@
   };
 
   var loader = new THREE.GLTFLoader();
+  var lastPct = -1;
   loader.load('nyx-model.glb', function (gltf) {
     model = gltf.scene;
     scene.add(model);
@@ -427,15 +453,21 @@
       if (e.action === current && !LOOP[currentName]) play('idle');
     });
     play('idle');
+    modelLoaded = true;
     notify('nyx3d-ready:' + Object.keys(actions).join(','));
-  }, undefined, function (err) {
-    notify('nyx3d-error:load ' + (err && err.message ? err.message : err));
+  }, function (ev) {
+    if (ev && ev.total) {
+      var pct = Math.floor(ev.loaded / ev.total * 100);
+      if (pct >= lastPct + 25) { lastPct = pct; notify('nyx3d-loading:' + pct); }
+    }
+  }, function (err) {
+    showError('load ' + (err && err.message ? err.message : err));
   });
 
   function resize() {
     var w = window.innerWidth || 1280, h = window.innerHeight || 720;
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(1);  // TV stage; keep EdgeHTML/WebGL1 fill cost low
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
@@ -590,7 +622,8 @@
     return el;
   }
   function pollPad(dt) {
-    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    var pads = [];
+    try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) {}
     var pad = null;
     for (var i = 0; i < pads.length; i++) if (pads[i]) { pad = pads[i]; break; }
     if (!pad) return;

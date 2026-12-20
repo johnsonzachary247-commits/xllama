@@ -269,16 +269,19 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `GET`     | `/api/catalog`             | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)).                           |
 | `POST`    | `/api/pull`                | Download a trusted chat, embedding, transcription or rerank model from the built-in model list (Ollama-style NDJSON progress), then load it (a transcription or rerank model loads per request).       |
 | `DELETE`  | `/api/delete`              | Remove a model trained on this console, `{"model":"<id>"}`; catalogue and override ids are refused ([Model removal](#model-removal-delete-apidelete)).                                                 |
-| `GET`     | `/api/animations`          | Nyx animation catalog: the bundled starter clips merged with the local `.vrma`/`.glb` files in `LocalState\animations\` ([Nyx animations](#nyx-animations-apianimations)).                               |
-| `POST`    | `/api/animations`          | Upload one local Nyx clip: `?name=<file.vrma\|file.glb>` with the raw file bytes as the body, at most 32 MiB ([Nyx animations](#nyx-animations-apianimations)).                                         |
-| `DELETE`  | `/api/animations`          | Remove one local Nyx clip, `?name=<file>`; a bundled clip cannot be deleted ([Nyx animations](#nyx-animations-apianimations)).                                                                            |
-| `GET`     | `/api/animations/file`     | One local Nyx clip's raw bytes, `?name=<file>`, as `application/octet-stream` ([Nyx animations](#nyx-animations-apianimations)).                                                                          |
+| `GET`     | `/api/animations`          | Nyx animation catalog: the bundled starter clips merged with the local `.vrma`/`.glb` files in `LocalState\animations\` ([Nyx animations](#nyx-animations-apianimations)).                             |
+| `POST`    | `/api/animations`          | Upload one local Nyx clip: `?name=<file.vrma\|file.glb>` with the raw file bytes as the body, at most 32 MiB ([Nyx animations](#nyx-animations-apianimations)).                                        |
+| `DELETE`  | `/api/animations`          | Remove one local Nyx clip, `?name=<file>`; a bundled clip cannot be deleted ([Nyx animations](#nyx-animations-apianimations)).                                                                         |
+| `GET`     | `/api/animations/file`     | One local Nyx clip's raw bytes, `?name=<file>`, as `application/octet-stream` ([Nyx animations](#nyx-animations-apianimations)).                                                                       |
 | `GET`     | `/api/nyx/status`          | Nyx hot-update state: animation counts, persona and update-notice presence, brain download ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                               |
 | `POST`    | `/api/nyx/reload`          | Touch `nyx-reload.txt` so the running Nyx reloads clips, persona and notice ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                              |
 | `GET`     | `/api/nyx/persona`         | Stored Nyx persona notes as `text/plain`, empty when none are stored ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                     |
 | `PUT`     | `/api/nyx/persona`         | Replace the Nyx persona notes (raw text, at most 16384 bytes), then touch reload ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                         |
 | `GET`     | `/api/nyx/update`          | Stored Nyx update notice verbatim, or `404` when none is stored ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                          |
 | `PUT`     | `/api/nyx/update`          | Store a Nyx update notice (`version`/`url` JSON, at most 4096 bytes), then touch reload; installs nothing ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                |
+| `GET`     | `/api/nyx/renderer`        | One renderer override's raw bytes, `?name=<file>`, or `404` when the baked file is in force ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                              |
+| `PUT`     | `/api/nyx/renderer`        | Patch one 3D-stage file (`?name=nyx3d.html\|three.min.js\|GLTFLoader.js\|nyx-model.glb`, raw bytes, per-file cap); the running stage re-navigates live ([Nyx hot updates](#nyx-hot-updates-apinyx)).   |
+| `DELETE`  | `/api/nyx/renderer`        | Remove one renderer override, `?name=<file>`, back to the package-baked file ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                             |
 | `POST`    | `/v1/chat/completions`     | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                                         |
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
@@ -1561,7 +1564,17 @@ empty `file` and zero `bytes`, because no file backs it. The folder is
 created if it does not exist yet.
 
 ```json
-{"animations":[{"name":"idle","file":"","bytes":0,"source":"bundled"},{"name":"backflip","file":"backflip.vrma","bytes":1234,"source":"local"}]}
+{
+  "animations": [
+    { "name": "idle", "file": "", "bytes": 0, "source": "bundled" },
+    {
+      "name": "backflip",
+      "file": "backflip.vrma",
+      "bytes": 1234,
+      "source": "local"
+    }
+  ]
+}
 ```
 
 `POST /api/animations?name=<file>` uploads one clip: the body is the raw file
@@ -1615,7 +1628,8 @@ curl -s -X DELETE 'http://192.168.1.50:11434/api/animations?name=backflip.vrma'
 
 ### Nyx hot updates (`/api/nyx/*`)
 
-Nyx content — clips, persona notes, an update notice — changes over the LAN
+Nyx content — clips, persona notes, an update notice, the 3D renderer
+files — changes over the LAN
 while Nyx runs: no new package, no restart, no re-entering Nyx mode. The
 mechanism is one file: the Nyx page polls `LocalState\nyx-reload.txt` and,
 when its content changes, reloads the local clips, rebuilds the persona
@@ -1634,9 +1648,23 @@ name counts once and the total can be less than `bundled + local`.
 `version` appears only when the stored notice parses. `brain_qwen_present`
 means the Qwen3-4B brain GGUF is downloaded at
 `LocalState\models\qwen3-4b-uncensored\Qwen3-4B-Uncensored-Q4_K_M.gguf`.
+`renderer.state` is the last 3D-stage state the Nyx page recorded
+(`loading`, `ready:<clips>`, `error:<detail>`, `navigation-failed`, empty
+when Nyx mode was never entered) and `renderer.overrides` lists the
+renderer patch files in force with their sizes.
 
 ```json
-{"ok":true,"animations":{"bundled":12,"local":3,"total":14},"persona_present":true,"update_notice":{"present":true,"version":"1.16.0"},"brain_qwen_present":false}
+{
+  "ok": true,
+  "animations": { "bundled": 12, "local": 3, "total": 14 },
+  "persona_present": true,
+  "update_notice": { "present": true, "version": "1.16.0" },
+  "brain_qwen_present": false,
+  "renderer": {
+    "state": "ready:idle,wave",
+    "overrides": [{ "name": "nyx3d.html", "bytes": 28123 }]
+  }
+}
 ```
 
 `POST /api/nyx/reload` touches the reload file and nothing else, for a
@@ -1661,6 +1689,24 @@ verbatim as `application/json`, and no stored notice (or an empty file) is
 touches the reload file, so the running Nyx shows the notice on its next
 poll.
 
+`PUT /api/nyx/renderer?name=<file>` patches one 3D-stage file. Only the
+four exact names the stage loads are accepted — `nyx3d.html` (512 KiB cap),
+`three.min.js` (2 MiB), `GLTFLoader.js` (1 MiB), `nyx-model.glb` (32 MiB) —
+as raw request bytes; anything else is `400`, an empty body is `400`, and
+past the cap is `413`. The file lands in `LocalState\nyx-renderer\`, where
+the WebView's stream resolver prefers it over the package-baked `Assets`
+file, and the running stage re-navigates on its next poll (about 3 s) with
+the patch in force — a renderer fix is a small LAN push, not a new package.
+`GET /api/nyx/renderer?name=<file>` returns the stored override verbatim
+(`404` when the baked file is in force) so tooling can verify what the
+console holds, and `DELETE` removes the override and re-navigates back to
+the baked file. Success is `200 {"ok":true,"name":"nyx3d.html","bytes":N}`.
+The stage itself is served through the resolver for baked and override
+files alike (script tags and the model `XMLHttpRequest` included), and a
+stage failure shows its error text on screen and in `renderer.state`
+instead of silently falling back to the portrait; a bad local clip or a JS
+error after the stage is ready is a status-line note, not a teardown.
+
 If a mutation lands but the reload touch fails, the reply is `500` saying
 so and naming the retry: the stored change stands, and
 `POST /api/nyx/reload` re-signals it.
@@ -1676,9 +1722,11 @@ The exact limits of "hot", so nobody builds on more than this:
   with no reinstall; `brain_qwen_present` in the status then flips to
   `true`, and Nyx selects that brain the next time Nyx mode is entered.
   Pulls stay catalogue-only — there is no arbitrary-URL model fetch here.
-- **Clips, persona and the notice are the live set.** They apply on the
-  page's next reload poll. Anything compiled into the package — renderer
-  code, the bundled clips, the base prompt — still needs a new package.
+- **Clips, persona, the notice and the renderer files are the live set.**
+  They apply on the page's next reload poll; a renderer patch re-navigates
+  the 3D stage in place. Anything else compiled into the package — native
+  code, the bundled clips inside the baked model, the base prompt — still
+  needs a new package.
 
 From a PC on the same LAN, with the console at `192.168.1.50` on the default
 port (add `-H "Authorization: Bearer <token>"` to each call when a token is
@@ -1702,6 +1750,13 @@ curl -s http://192.168.1.50:11434/api/nyx/update
 
 # Re-signal a change made some other way.
 curl -s -X POST http://192.168.1.50:11434/api/nyx/reload
+
+# Patch the 3D renderer page live (no reinstall); the stage re-navigates
+# within about 3 s. Verify the stored override, then roll back to baked.
+curl -s -X PUT --data-binary @nyx3d.html \
+  'http://192.168.1.50:11434/api/nyx/renderer?name=nyx3d.html'
+curl -s 'http://192.168.1.50:11434/api/nyx/renderer?name=nyx3d.html' | sha256sum
+curl -s -X DELETE 'http://192.168.1.50:11434/api/nyx/renderer?name=nyx3d.html'
 
 # Download the Nyx brain hot through the catalogue, no reinstall.
 curl -N http://192.168.1.50:11434/api/pull \
