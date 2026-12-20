@@ -10,7 +10,9 @@ not wired yet, so the system voice is still what speaks.
 Kokoro-82M v1.0 (Apache-2.0, StyleTTS2-derived, 24 kHz) is the pick over
 Piper/VITS and KittenTTS: it is the only small local model whose prosody
 reads as a natural young female voice rather than a good synthetic one
-(`af_heart`, `af_bella`, `af_sky`, `af_jessica` are the candidate presets).
+(`af_heart`, `af_bella`, `af_sky`, `af_jessica` were the candidate presets;
+Zach picked **`af_heart`** from samples on 2026-12-19, so Heart is the
+default voice, `kNyxVoiceDefaultPreset`, with the picker as override).
 Piper medium voices synthesize roughly five times faster but keep a flat,
 buzzy ceiling; KittenTTS nano is tiny (about 24 MB) with noticeably weaker
 intonation. Console `SpeechSynthesizer` voices are only the

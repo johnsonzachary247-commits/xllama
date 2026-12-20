@@ -37,6 +37,10 @@ inline constexpr std::size_t kNyxVoiceModelMaxBytes = 200u * 1024 * 1024;
 inline constexpr std::size_t kNyxVoiceVoicesMaxBytes = 64u * 1024 * 1024;
 inline constexpr std::size_t kNyxVoiceLexiconMaxBytes = 16u * 1024 * 1024;
 
+// Zach's pick from the sample voices (2026-12-19): Heart is Nyx's voice.
+// The side-panel picker can override it; this is the default it starts from.
+inline constexpr std::string_view kNyxVoiceDefaultPreset = "af_heart";
+
 // Kokoro graph contract: input_ids (int64, 0-padded both ends, <= 510),
 // style (float32 [1,256], one row per phoneme count), speed (float32 [1]);
 // output is 24 kHz mono float32 PCM.
