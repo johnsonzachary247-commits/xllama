@@ -1,15 +1,20 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Nyx animation clips: the bundled starter set the companion renderer plays
-// by name, plus operator-supplied .vrma/.glb files under LocalState\animations
-// that the LAN API can list, upload, remove and serve (docs/api-endpoint.md,
-// "Nyx animations"). WinRT-free and header-only so uwp/api-server.cpp and the
-// Nyx page share one catalog: the page builds the brain prompt's animation
-// list from the same entries the API returns.
+// Nyx animation clips: the full bundled library in Assets/animations/
+// (one animation-only GLB per clip, retargeted onto Roxy's skeleton by
+// scripts/convert-nyx-animations.py; the generated table lives in
+// nyx_animation_catalog.h and Assets/animations/catalog.json carries the
+// same rows for the renderer), the original starter names, plus
+// operator-supplied .vrma/.glb files under LocalState\animations that the
+// LAN API can list, upload, remove and serve (docs/api-endpoint.md,
+// "Nyx animations"). WinRT-free and header-only so uwp/api-server.cpp and
+// the Nyx page share one catalog: the page builds the brain prompt's
+// animation shortlist from the same entries the API returns.
 #pragma once
 
 #include "xllama/json_utils.h"
+#include "xllama/nyx_animation_catalog.h"
 
 #include <algorithm>
 #include <array>
@@ -31,17 +36,108 @@ inline constexpr std::string_view kNyxAnimationsDir = "animations";
 // 8 MiB framing cap (kHttpMaxBody, http_framing.h).
 inline constexpr std::size_t kNyxAnimationMaxBytes = 32 * 1024 * 1024;
 
-// The starter clips compiled into the app, in prompt order. The renderer
-// plays these by name with no file behind them; a local file whose stem
-// matches one shadows it in the catalog (see nyx_animations_catalog_json).
-inline constexpr std::array<std::string_view, 12> kNyxBundledAnimations = {
-    "idle", "wave", "celebrate", "shy-sway", "think", "pose",
-    "slow-turn", "dance", "sit", "walk", "talk", "look-around",
+// The original starter names, in prompt order. Eleven are bundled clips
+// (repaired retargets of the same sources the model GLB used to bake);
+// slow-turn is procedural in the renderer. A local file whose stem matches
+// any bundled id shadows it in the catalog (see nyx_animations_catalog_json).
+inline constexpr std::array<std::string_view, 12> kNyxStarterAnimations = {
+    "idle",      "wave",  "celebrate", "shy-sway", "think", "pose",
+    "slow-turn", "dance", "sit",       "walk",     "talk",  "look-around",
 };
 
+// Bundled clip count including procedural slow-turn.
+inline constexpr std::size_t nyx_animations_bundled_count() {
+    return kNyxBundledClips.size() + 1;
+}
+
+// The bundled row for `name`, or nullptr. kNyxBundledClips is sorted by id.
+inline const NyxBundledClip* nyx_bundled_clip(std::string_view name) {
+    const auto it = std::lower_bound(
+        kNyxBundledClips.begin(), kNyxBundledClips.end(), name,
+        [](const NyxBundledClip& clip, std::string_view value) { return clip.id < value; });
+    return it != kNyxBundledClips.end() && it->id == name ? &*it : nullptr;
+}
+
 inline bool nyx_animation_is_bundled(std::string_view name) {
-    return std::find(kNyxBundledAnimations.begin(), kNyxBundledAnimations.end(), name) !=
-           kNyxBundledAnimations.end();
+    return name == "slow-turn" || nyx_bundled_clip(name) != nullptr;
+}
+
+// Restraint level for the brain gate: 0 calm, 1 gesture, 2 big. Unknown
+// names (local clips) are gestures, not big: the brain picked them by name
+// from the prompt list, so they must not be gated almost-never like the old
+// unknown-is-big rule did.
+inline int nyx_animation_intensity(std::string_view name) {
+    if (name == "slow-turn")
+        return 1;
+    const NyxBundledClip* clip = nyx_bundled_clip(name);
+    return clip ? clip->intensity : 1;
+}
+
+inline bool nyx_animation_is_pose(std::string_view name) {
+    const NyxBundledClip* clip = nyx_bundled_clip(name);
+    return clip && clip->pose;
+}
+
+// Resolve a brain [ANIM:] tag: an exact bundled id or starter passes
+// through; a category word resolves to one of its representative clips
+// (rotated by `pick` so repeats vary). Static poses are never resolved
+// from a generic category: only an explicit pose category (pose-standing,
+// pose-sitting, pose-lying, sexy-pose) may land on a pose, and the caller
+// still gates it as a big clip unless Zach asked. Empty when unknown.
+inline std::string nyx_resolve_animation(std::string_view name, std::size_t pick) {
+    if (nyx_animation_is_bundled(name))
+        return std::string(name);
+    const bool pose_category = name.rfind("pose", 0) == 0 || name == "sexy-pose";
+    std::vector<std::string_view> reps;
+    for (const NyxBundledClip& clip : kNyxBundledClips) {
+        if (clip.category != name || !clip.rep)
+            continue;
+        if (clip.pose && !pose_category)
+            continue;
+        reps.push_back(clip.id);
+    }
+    if (reps.empty()) {
+        // No representative flagged (small category): any clip in it.
+        for (const NyxBundledClip& clip : kNyxBundledClips) {
+            if (clip.category == name && (pose_category || !clip.pose))
+                reps.push_back(clip.id);
+        }
+    }
+    if (reps.empty())
+        return {};
+    return std::string(reps[pick % reps.size()]);
+}
+
+// The brain prompt's animation shortlist: starter names plus one category
+// word per animation category. The full library is hundreds of clips; the
+// prompt carries categories and the runtime resolves them, so a small
+// companion model can actually use the whole set.
+inline std::string nyx_animation_prompt_list() {
+    std::string out;
+    for (const std::string_view name : kNyxStarterAnimations) {
+        if (!out.empty())
+            out += ", ";
+        out += name;
+    }
+    out += "; or one category word:";
+    std::vector<std::string_view> categories;
+    for (const NyxBundledClip& clip : kNyxBundledClips) {
+        if (clip.pose)
+            continue;
+        if (std::find(categories.begin(), categories.end(), clip.category) == categories.end())
+            categories.push_back(clip.category);
+    }
+    std::sort(categories.begin(), categories.end());
+    for (const std::string_view category : categories) {
+        out += ' ';
+        out += category;
+        out += ',';
+    }
+    if (!categories.empty())
+        out.pop_back();
+    out += " (a pose category like pose-standing or sexy-pose only when Zach "
+           "explicitly asks for a pose)";
+    return out;
 }
 
 // One catalog row. Bundled rows have an empty `file` and zero `bytes`: the
@@ -52,7 +148,10 @@ struct NyxAnimationEntry {
     std::string name;
     std::string file;
     std::uint64_t bytes = 0;
-    std::string source; // "bundled" or "local"
+    std::string source;             // "bundled" or "local"
+    std::string kind = "animation"; // "animation", "pose" or "procedural"
+    std::string category = "local";
+    bool loop = false;
 };
 
 // The stem of a validated animation file name: "wave.vrma" -> "wave".
@@ -164,24 +263,36 @@ inline std::optional<std::string> nyx_animation_query_name(std::string_view quer
 namespace detail {
 
 inline std::string nyx_animation_entry_json(const NyxAnimationEntry& entry) {
-    return "{\"name\":\"" + json_escape(entry.name) + "\",\"file\":\"" +
-           json_escape(entry.file) + "\",\"bytes\":" + std::to_string(entry.bytes) +
-           ",\"source\":\"" + json_escape(entry.source) + "\"}";
+    return "{\"name\":\"" + json_escape(entry.name) + "\",\"file\":\"" + json_escape(entry.file) +
+           "\",\"bytes\":" + std::to_string(entry.bytes) + ",\"source\":\"" +
+           json_escape(entry.source) + "\",\"kind\":\"" + json_escape(entry.kind) +
+           "\",\"category\":\"" + json_escape(entry.category) +
+           "\",\"loop\":" + (entry.loop ? "true" : "false") + "}";
 }
 
 } // namespace detail
 
-// The GET /api/animations body: the bundled clips in prompt order, then the
-// local files sorted by file name. A local file whose stem matches a bundled
-// clip shadows it — the bundled row is omitted and the local row stands in
-// its place at the end — so every `name` appears once and the list is the
-// set of names the brain may pick. `local` rows are taken as given; the
-// caller fills them from LocalState\animations\ (source "local").
+// How many bundled ids the local rows shadow (status total arithmetic).
+inline std::size_t nyx_animations_shadowed(const std::vector<NyxAnimationEntry>& local) {
+    std::size_t shadowed = 0;
+    for (const NyxAnimationEntry& entry : local) {
+        if (nyx_animation_is_bundled(entry.name))
+            ++shadowed;
+    }
+    return shadowed;
+}
+
+// The GET /api/animations body: starter clips first in prompt order, then
+// the rest of the bundled library by id, then local files sorted by file
+// name. A local file whose stem matches a bundled id shadows it — the
+// bundled row is omitted and the local row stands at the end — so every
+// `name` appears once and the list is the set of names the brain may pick.
+// `local` rows are taken as given; the caller fills them from
+// LocalState\animations\ (source "local").
 inline std::string nyx_animations_catalog_json(std::vector<NyxAnimationEntry> local) {
-    std::sort(local.begin(), local.end(), [](const NyxAnimationEntry& a,
-                                             const NyxAnimationEntry& b) {
-        return a.file < b.file;
-    });
+    std::sort(
+        local.begin(), local.end(),
+        [](const NyxAnimationEntry& a, const NyxAnimationEntry& b) { return a.file < b.file; });
     std::string out = "{\"animations\":[";
     bool first = true;
     const auto append = [&out, &first](const NyxAnimationEntry& entry) {
@@ -190,12 +301,40 @@ inline std::string nyx_animations_catalog_json(std::vector<NyxAnimationEntry> lo
         first = false;
         out += detail::nyx_animation_entry_json(entry);
     };
-    for (const std::string_view name : kNyxBundledAnimations) {
-        const bool shadowed =
-            std::any_of(local.begin(), local.end(),
-                        [name](const NyxAnimationEntry& e) { return e.name == name; });
-        if (!shadowed)
-            append(NyxAnimationEntry{std::string(name), "", 0, "bundled"});
+    const auto shadowed = [&local](std::string_view name) {
+        return std::any_of(local.begin(), local.end(),
+                           [name](const NyxAnimationEntry& e) { return e.name == name; });
+    };
+    const auto append_bundled = [&append, &shadowed](const NyxBundledClip& clip) {
+        if (shadowed(clip.id))
+            return;
+        NyxAnimationEntry entry;
+        entry.name = std::string(clip.id);
+        entry.file = entry.name + ".glb";
+        entry.bytes = clip.bytes;
+        entry.source = "bundled";
+        entry.kind = clip.pose ? "pose" : "animation";
+        entry.category = std::string(clip.category);
+        entry.loop = clip.loop;
+        append(entry);
+    };
+    for (const std::string_view name : kNyxStarterAnimations) {
+        if (name == "slow-turn") {
+            if (!shadowed(name)) {
+                NyxAnimationEntry entry;
+                entry.name = "slow-turn";
+                entry.source = "bundled";
+                entry.kind = "procedural";
+                entry.category = "gesture";
+                append(entry);
+            }
+        } else if (const NyxBundledClip* clip = nyx_bundled_clip(name)) {
+            append_bundled(*clip);
+        }
+    }
+    for (const NyxBundledClip& clip : kNyxBundledClips) {
+        if (!clip.starter)
+            append_bundled(clip);
     }
     for (const NyxAnimationEntry& entry : local)
         append(entry);
@@ -206,9 +345,8 @@ inline std::string nyx_animations_catalog_json(std::vector<NyxAnimationEntry> lo
 // The POST /api/animations and DELETE /api/animations success body. For a
 // delete, `bytes` is the size the removed file had.
 inline std::string nyx_animation_ok_json(const std::string& file, std::uint64_t bytes) {
-    return "{\"ok\":true,\"name\":\"" + json_escape(nyx_animation_stem(file)) +
-           "\",\"file\":\"" + json_escape(file) + "\",\"bytes\":" + std::to_string(bytes) +
-           "}";
+    return "{\"ok\":true,\"name\":\"" + json_escape(nyx_animation_stem(file)) + "\",\"file\":\"" +
+           json_escape(file) + "\",\"bytes\":" + std::to_string(bytes) + "}";
 }
 
 } // namespace xllama

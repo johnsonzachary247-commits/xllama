@@ -21,10 +21,36 @@ class NyxRendererPayloadTests(unittest.TestCase):
                 archive.writestr(name, content)
         return path
 
+    def complete(self):
+        members = {name: b"x" for name in check.REQUIRED}
+        members[check.CATALOG] = (
+            b'{"version":1,"count":2,"clips":['
+            b'{"id":"idle","file":"idle.glb"},{"id":"wave","file":"wave.glb"}]}'
+        )
+        members["Assets/animations/idle.glb"] = b"12345"
+        members["Assets/animations/wave.glb"] = b"123"
+        return members
+
     def test_complete_payload_passes(self):
-        path = self.pack({name: b"x" for name in check.REQUIRED})
+        path = self.pack(self.complete())
         self.assertEqual(check.missing_payload(path), [])
+        self.assertEqual(check.animation_payload(path), (2, 8, []))
         self.assertEqual(check.main(["prog", str(path)]), 0)
+
+    def test_missing_animation_clip_fails(self):
+        members = self.complete()
+        del members["Assets/animations/wave.glb"]
+        path = self.pack(members)
+        count, total, missing = check.animation_payload(path)
+        self.assertEqual((count, total), (2, 5))
+        self.assertEqual(missing, ["Assets/animations/wave.glb"])
+        self.assertEqual(check.main(["prog", str(path)]), 1)
+
+    def test_empty_catalog_fails(self):
+        members = self.complete()
+        members[check.CATALOG] = b'{"version":1,"count":0,"clips":[]}'
+        path = self.pack(members)
+        self.assertEqual(check.main(["prog", str(path)]), 1)
 
     def test_missing_and_empty_files_fail(self):
         members = {name: b"x" for name in check.REQUIRED}

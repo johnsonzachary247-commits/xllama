@@ -125,7 +125,10 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void CloseNyxPhone();
     winrt::fire_and_forget Nyx3dScriptAsync(std::wstring fn, std::wstring arg);
     winrt::fire_and_forget Nyx3dLoadLocalClipsAsync(); // LocalState\animations -> JS
-    void ResumeNyxListening();                         // conversation loop back to the mic
+    // Host-fed bundled clip/catalog (renderer fetch fallback route).
+    winrt::fire_and_forget Nyx3dFeedBundledClipAsync(std::string id);
+    winrt::fire_and_forget Nyx3dFeedCatalogAsync();
+    void ResumeNyxListening(); // conversation loop back to the mic
     void LoadModelName();
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
@@ -374,7 +377,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
     winrt::Windows::Web::IUriToStreamResolver m_nyxResolver{nullptr};
     bool m_nyx3d_ready{false};
-    int m_nyx_nav_attempt{0}; // 0 resolver, 1 ms-appdata, 2 ms-appx-web
+    int m_nyx_nav_attempt{0};      // 0 resolver, 1 ms-appdata, 2 ms-appx-web
     std::string m_nyx_nav_history; // every route tried, for renderer.state
     std::string m_nyx_renderer_marker_seen;
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};

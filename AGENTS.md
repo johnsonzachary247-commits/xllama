@@ -287,61 +287,61 @@ cmake/              CMake helpers
 
 Load-bearing headers agents usually touch:
 
-| Header                               | Role                                                                                         |
-| ------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `session.h` / `session_hub.h`        | `Session` API; the one process-wide resident session                                         |
-| `session_spec.h`                     | Catalogue → `SessionParams`; hub reuse rule (ADR 0007)                                       |
-| `prefix_snapshot.h`                  | Hybrid-cache prefix plan: keep, rewind, restore or clear                                     |
-| `context_shift.h`                    | #169 context-shift admission predicate                                                       |
-| `platform.h` / `path_utils.h`        | Threads, logging, LocalState and model path resolution                                       |
-| `compute_admission.h`                | Process-wide RAII permit for resource-heavy GUI and API jobs                                 |
-| `session_preload.h`                  | Session pre-load: skip log and retry when the permit frees                                   |
-| `api_connection.h`                   | Bounded LAN slots and HTTP 200/503 mapping for a compute admit                               |
-| `api_port.h`                         | LAN API default port and bind range; scripts read it too                                     |
-| `lan_address_display.h`              | Console LAN URL: own line until the Address button; hide on Tick or blur                     |
-| `api_auth.h`                         | Optional LAN API token: `api-token.txt`, open discovery routes, Bearer check, 401            |
-| `api_route.h`                        | LAN API route table: method and path to handler                                              |
-| `api_discovery.h`                    | `/health` capabilities, `/v1/models` and `/api/catalog` fields                               |
-| `api_ollama.h`                       | Native Ollama `/api/chat` and `/api/generate` checked and translated into the chat request   |
-| `api_delete.h`                       | DELETE /api/delete (trained); list and remove LocalState `models\` downloads                 |
-| `nyx_animations.h`                   | Nyx clips: bundled starter list, LocalState `animations\` filename rule, catalog JSON        |
-| `nyx_voice.h`                        | Nyx neural voice frontend: sentence chunks, lexicon G2P, Kokoro token ids and style row (docs/nyx-voice.md)                                       |
-| `nyx_hot_update.h`                   | Nyx hot updates: reload/persona/update-notice files and caps, notice check, status JSON        |
-| `session_residency.h`                | Who holds the resident session; what an Ollama `keep_alive` may do (the app keeps its model) |
-| `sse.h`                              | SSE and chunked framing; one terminal write per stream (error, `[DONE]`)                     |
-| `debug_dashboard.h`                  | Optional debug dashboard snapshot (real readings)                                            |
-| `inference_params.h` / `inference.h` | Params, result, `run_inference`                                                              |
-| `inference_progress.h`               | Prefill/decode progress logs and stall watchdog                                              |
-| `abort_reason.h`                     | Why a run was aborted and its log text; abort or failure                                     |
-| `routing_policy.h`                   | ORT CPU-vs-DML routing and prompt budget                                                     |
-| `model_file_plan.h`                  | Per-file catalogue fetch plan; `files[].role`; GPU marker heal                               |
-| `prompt_budget.h`                    | `fit_prompt` and `fit_tool_transcript`                                                       |
-| `memory_admission.h`                 | Pre-load GGUF memory admission (weights + KV + compute)                                      |
-| `tool_budget.h`                      | Tool-proposal `prompt too long` text, `code`, and `param`                                    |
-| `sampling.h`                         | Sampler defaults shared by CLI, bench, GUI, API                                              |
-| `model_sampling.h`                   | Per-model catalogue sampling; global < model < user < request                                |
-| `chat_prompt.h`                      | `ChatFormat` and stop sequences                                                              |
-| `thinking_split.h`                   | `<think>` reasoning vs content, batch and streamed                                           |
-| `reasoning_control.h`                | `decide_reasoning`: per-request reasoning on or off where the template allows it             |
-| `reasoning_budget.h`                 | #680 reasoning budget: room inside `max_tokens`, injected close, decode-loop meter           |
-| `embedding.h`                        | Embedding params and pooling trim                                                            |
-| `api_pull_policy.h`                  | Trusted catalogue pulls and API pull admission                                               |
-| `withdrawn_models.h`                 | Catalogue ids that must not be downloadable                                                  |
-| `model_write.h`                      | Shared writer ownership before model mutation                                                |
-| `api_policy.h`                       | Classifies a tool proposal (no executor); `response_format`, numeric and `num_ctx` checks    |
-| `response_format.h`                  | JSON response formats (#1169): schema to llama.cpp grammar, reasoning off, ONNX refusal      |
-| `training.h` / `device_train.h`      | Job validation and Lane B device train                                                       |
-| `personalize.h`                      | In-app personalize helpers                                                                   |
-| `trained_model.h`                    | Trained models apart from downloads: `trained\<id>`, provenance, origin                      |
-| `app_settings.h`                     | settings.json model: parse, format, ranges the dialog uses                                   |
-| `json_utils.h`                       | JSON escape / parse (header-only)                                                            |
-| `local_knob.h`                       | LocalState knob/input files: read, write, strict int parse; probe receipt + `.done` marker   |
-| `receipt_format.h`                   | Receipt bodies of the WinRT-only probes (bench-kv, mic, diffuse, asr)                        |
-| `content_filter.h`                   | Basic Store SKU output filter (phrase list) and mature-content opt-in knob                   |
-| `diffusion/request.h`                | Image request contract: steps and seed on every surface                                      |
-| `stability_attribution.h`            | Image-dialog Stability §IV.a credit predicate                                                |
-| `catalog_trust.h`                    | UWP-only catalogue signature types                                                           |
-| `d3d12_queue_probe.h`                | `d3d12queues.flag`: queue sequence table, receipt, six-receipt classification (#941)         |
+| Header                               | Role                                                                                                        |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `session.h` / `session_hub.h`        | `Session` API; the one process-wide resident session                                                        |
+| `session_spec.h`                     | Catalogue → `SessionParams`; hub reuse rule (ADR 0007)                                                      |
+| `prefix_snapshot.h`                  | Hybrid-cache prefix plan: keep, rewind, restore or clear                                                    |
+| `context_shift.h`                    | #169 context-shift admission predicate                                                                      |
+| `platform.h` / `path_utils.h`        | Threads, logging, LocalState and model path resolution                                                      |
+| `compute_admission.h`                | Process-wide RAII permit for resource-heavy GUI and API jobs                                                |
+| `session_preload.h`                  | Session pre-load: skip log and retry when the permit frees                                                  |
+| `api_connection.h`                   | Bounded LAN slots and HTTP 200/503 mapping for a compute admit                                              |
+| `api_port.h`                         | LAN API default port and bind range; scripts read it too                                                    |
+| `lan_address_display.h`              | Console LAN URL: own line until the Address button; hide on Tick or blur                                    |
+| `api_auth.h`                         | Optional LAN API token: `api-token.txt`, open discovery routes, Bearer check, 401                           |
+| `api_route.h`                        | LAN API route table: method and path to handler                                                             |
+| `api_discovery.h`                    | `/health` capabilities, `/v1/models` and `/api/catalog` fields                                              |
+| `api_ollama.h`                       | Native Ollama `/api/chat` and `/api/generate` checked and translated into the chat request                  |
+| `api_delete.h`                       | DELETE /api/delete (trained); list and remove LocalState `models\` downloads                                |
+| `nyx_animations.h`                   | Nyx clips: bundled library catalog, category resolution, LocalState `animations\` filename rule             |
+| `nyx_voice.h`                        | Nyx neural voice frontend: sentence chunks, lexicon G2P, Kokoro token ids and style row (docs/nyx-voice.md) |
+| `nyx_hot_update.h`                   | Nyx hot updates: reload/persona/update-notice files and caps, notice check, status JSON                     |
+| `session_residency.h`                | Who holds the resident session; what an Ollama `keep_alive` may do (the app keeps its model)                |
+| `sse.h`                              | SSE and chunked framing; one terminal write per stream (error, `[DONE]`)                                    |
+| `debug_dashboard.h`                  | Optional debug dashboard snapshot (real readings)                                                           |
+| `inference_params.h` / `inference.h` | Params, result, `run_inference`                                                                             |
+| `inference_progress.h`               | Prefill/decode progress logs and stall watchdog                                                             |
+| `abort_reason.h`                     | Why a run was aborted and its log text; abort or failure                                                    |
+| `routing_policy.h`                   | ORT CPU-vs-DML routing and prompt budget                                                                    |
+| `model_file_plan.h`                  | Per-file catalogue fetch plan; `files[].role`; GPU marker heal                                              |
+| `prompt_budget.h`                    | `fit_prompt` and `fit_tool_transcript`                                                                      |
+| `memory_admission.h`                 | Pre-load GGUF memory admission (weights + KV + compute)                                                     |
+| `tool_budget.h`                      | Tool-proposal `prompt too long` text, `code`, and `param`                                                   |
+| `sampling.h`                         | Sampler defaults shared by CLI, bench, GUI, API                                                             |
+| `model_sampling.h`                   | Per-model catalogue sampling; global < model < user < request                                               |
+| `chat_prompt.h`                      | `ChatFormat` and stop sequences                                                                             |
+| `thinking_split.h`                   | `<think>` reasoning vs content, batch and streamed                                                          |
+| `reasoning_control.h`                | `decide_reasoning`: per-request reasoning on or off where the template allows it                            |
+| `reasoning_budget.h`                 | #680 reasoning budget: room inside `max_tokens`, injected close, decode-loop meter                          |
+| `embedding.h`                        | Embedding params and pooling trim                                                                           |
+| `api_pull_policy.h`                  | Trusted catalogue pulls and API pull admission                                                              |
+| `withdrawn_models.h`                 | Catalogue ids that must not be downloadable                                                                 |
+| `model_write.h`                      | Shared writer ownership before model mutation                                                               |
+| `api_policy.h`                       | Classifies a tool proposal (no executor); `response_format`, numeric and `num_ctx` checks                   |
+| `response_format.h`                  | JSON response formats (#1169): schema to llama.cpp grammar, reasoning off, ONNX refusal                     |
+| `training.h` / `device_train.h`      | Job validation and Lane B device train                                                                      |
+| `personalize.h`                      | In-app personalize helpers                                                                                  |
+| `trained_model.h`                    | Trained models apart from downloads: `trained\<id>`, provenance, origin                                     |
+| `app_settings.h`                     | settings.json model: parse, format, ranges the dialog uses                                                  |
+| `json_utils.h`                       | JSON escape / parse (header-only)                                                                           |
+| `local_knob.h`                       | LocalState knob/input files: read, write, strict int parse; probe receipt + `.done` marker                  |
+| `receipt_format.h`                   | Receipt bodies of the WinRT-only probes (bench-kv, mic, diffuse, asr)                                       |
+| `content_filter.h`                   | Basic Store SKU output filter (phrase list) and mature-content opt-in knob                                  |
+| `diffusion/request.h`                | Image request contract: steps and seed on every surface                                                     |
+| `stability_attribution.h`            | Image-dialog Stability §IV.a credit predicate                                                               |
+| `catalog_trust.h`                    | UWP-only catalogue signature types                                                                          |
+| `d3d12_queue_probe.h`                | `d3d12queues.flag`: queue sequence table, receipt, six-receipt classification (#941)                        |
 
 Sampler chains are not headers under `include/`: `src/bridge/sampler_chain.h`
 (llama.cpp) and `src/bridge/ort_sampling.h` (ORT). Decode loops are

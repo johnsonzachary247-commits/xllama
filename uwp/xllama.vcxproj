@@ -277,6 +277,18 @@
       <DeploymentContent>true</DeploymentContent>
       <TargetPath>Assets\three-LICENSE.txt</TargetPath>
     </None>
+    <!-- Bundled animation library: catalog + one animation-only GLB per
+         clip, lazy-loaded by the renderer. Same DeploymentContent pattern;
+         scripts/check_nyx_renderer_payload.py verifies every catalog clip
+         is inside the signed MSIX. -->
+    <None Include="Assets\animations\catalog.json">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\animations\catalog.json</TargetPath>
+    </None>
+    <None Include="Assets\animations\*.glb">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\animations\%(Filename)%(Extension)</TargetPath>
+    </None>
   </ItemGroup>
 
   <!-- =====================================================================

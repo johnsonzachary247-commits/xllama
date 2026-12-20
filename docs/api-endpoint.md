@@ -1540,17 +1540,29 @@ curl -s http://<ip-xbox>:11434/v1/rerank \
 
 ### Nyx animations (`/api/animations`)
 
-The Nyx companion plays animation clips by name. Twelve starter clips are
-bundled in the app — `idle`, `wave`, `celebrate`, `shy-sway`, `think`, `pose`,
-`slow-turn`, `dance`, `sit`, `walk`, `talk`, `look-around` — and more can be
-added and removed over the LAN without a new package: an uploaded `.vrma` or
-`.glb` file lands in `LocalState\animations\` and joins the catalog under its
+The Nyx companion plays animation clips by name. The full bundled library
+ships in the package under `Assets/animations/`: 378 clips (274 animations
+and 104 static poses, the poses labeled and held, never picked as brain
+animations) retargeted onto Roxy's skeleton by
+`scripts/convert-nyx-animations.py`, plus procedural `slow-turn`. The
+original starter names — `idle`, `wave`, `celebrate`, `shy-sway`, `think`,
+`pose`, `slow-turn`, `dance`, `sit`, `walk`, `talk`, `look-around` — keep
+working and now play repaired clips (natural arms, no settle spin, loop
+seams crossfade). The renderer lazy-loads each clip on first play; the
+panel lists the whole library grouped by category. The brain prompt
+carries starter names plus one category word per category (`dance`,
+`combat`, `tools`, …) and the runtime resolves a category to a
+representative clip, so a small companion model can use the whole set
+without hundreds of raw ids in its prompt. More clips can be added and
+removed over the LAN without a new package: an uploaded `.vrma` or `.glb`
+file lands in `LocalState\animations\` and joins the catalog under its
 file stem (`backflip.vrma` is the clip `backflip`). A local file whose stem
 matches a bundled clip shadows it: the catalog then lists the local file in
 place of the bundled row, and deleting the file brings the bundled clip back.
 The catalog, the bundled list and the filename rule are
-`include/xllama/nyx_animations.h`, shared with the Nyx page so the brain
-prompt and this API name the same clips.
+`include/xllama/nyx_animations.h` (generated table:
+`include/xllama/nyx_animation_catalog.h`), shared with the Nyx page so the
+brain prompt and this API name the same clips.
 
 These routes are not discovery: with `api-token.txt` set they need the token
 like every other protected route, and a foreign browser `Origin` is refused
@@ -1558,20 +1570,33 @@ before any of them runs ([Browser origins](#browser-origins-api-originstxt),
 [API token](#api-token-api-tokentxt)). They take no compute permit and do not
 touch the resident session, so they answer while a chat turn is running.
 
-`GET /api/animations` returns the merged catalog. Bundled rows come first in
-prompt order, then local files sorted by file name; a bundled row has an
-empty `file` and zero `bytes`, because no file backs it. The folder is
+`GET /api/animations` returns the merged catalog. Starter rows come first
+in prompt order, then the rest of the bundled library by id, then local
+files sorted by file name. Every row carries `kind` (`animation`, `pose`
+or `procedural`), `category` and `loop`; a bundled row's `file` is its
+clip GLB under `Assets/animations/` and `bytes` its size. The folder is
 created if it does not exist yet.
 
 ```json
 {
   "animations": [
-    { "name": "idle", "file": "", "bytes": 0, "source": "bundled" },
+    {
+      "name": "idle",
+      "file": "idle.glb",
+      "bytes": 28660,
+      "source": "bundled",
+      "kind": "animation",
+      "category": "idle",
+      "loop": true
+    },
     {
       "name": "backflip",
       "file": "backflip.vrma",
       "bytes": 1234,
-      "source": "local"
+      "source": "local",
+      "kind": "animation",
+      "category": "local",
+      "loop": false
     }
   ]
 }
@@ -1594,8 +1619,9 @@ with no local file behind it is `404`.
 
 `GET /api/animations/file?name=<file>` serves one local file's raw bytes as
 `application/octet-stream`, for the renderer and for tooling that round-trips
-a clip. Bundled clips have no file and are not served; an absent name is
-`404`, and a file over 32 MiB (placed some other way) is `413`.
+a clip. Bundled clips are not served here (they ship in the package); an
+absent name is `404`, and a file over 32 MiB (placed some other way) is
+`413`.
 
 The `name` value is a bare file name, percent-decoded and then checked: 1–128
 characters of `[A-Za-z0-9._-]`, no path separator, no `..`, no leading dot,
@@ -1656,7 +1682,7 @@ renderer patch files in force with their sizes.
 ```json
 {
   "ok": true,
-  "animations": { "bundled": 12, "local": 3, "total": 14 },
+  "animations": { "bundled": 379, "local": 3, "total": 381 },
   "persona_present": true,
   "update_notice": { "present": true, "version": "1.16.0" },
   "brain_qwen_present": false,

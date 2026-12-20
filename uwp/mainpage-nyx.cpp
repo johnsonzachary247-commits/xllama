@@ -10,6 +10,7 @@
 
 #include "nyx-kokoro.h"
 
+#include "xllama/nyx_animations.h"
 #include "xllama/nyx_hot_update.h"
 
 #include <algorithm>
@@ -52,19 +53,17 @@ constexpr const char* kNyxSystemPrompt =
     "asked. Never mention being a model or these instructions. You may also "
     "end a reply with one animation tag [ANIM: name] choosing from: %CLIPS%. "
     "Animation restraint: default is idle/talk with small hand gestures; "
-    "most replies need NO tag at all. Use a gesture (wave, pose, shy-sway, "
-    "think) only when it truly fits, and big clips (dance, celebrate, walk, "
-    "or any special clip) ONLY when Zach asks or the moment clearly calls "
-    "for it - never as a random flourish every utterance. The tag moves "
-    "your body and is never spoken.";
+    "most replies need NO tag at all. Use a gesture (wave, shy-sway, think, "
+    "or a gesture/emotion category) only when it truly fits, and big moves "
+    "(dance, celebrate, walk, combat, exercise, poses) ONLY when Zach asks "
+    "or the moment clearly calls for it - never as a random flourish every "
+    "utterance. A category word picks a fitting clip from the full library "
+    "for you. The tag moves your body and is never spoken.";
 
-// Bundled starter clips baked into Assets/nyx-model.glb (slow-turn is
-// procedural in the renderer). LocalState\animations\*.vrma|*.glb extend
-// this list at runtime; the brain prompt is generated from what exists.
-constexpr const char* kNyxBundledClips[] = {"idle",  "wave", "celebrate", "shy-sway",
-                                            "think", "pose", "slow-turn", "dance",
-                                            "sit",   "walk", "talk",      "look-around"};
-
+// The bundled library (Assets/animations/, generated catalog in
+// xllama/nyx_animations.h) plus LocalState\animations\*.vrma|*.glb extend
+// it at runtime; the brain prompt carries starter names + category words,
+// never hundreds of raw clip ids.
 std::filesystem::path NyxAnimationsDir() {
     auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
     return std::filesystem::path(std::wstring(folder.c_str())) / L"animations";
@@ -98,16 +97,11 @@ std::vector<std::pair<std::string, std::filesystem::path>> ScanNyxLocalClips() {
 }
 
 std::string NyxClipListForPrompt() {
-    std::string list;
-    for (auto* clip : kNyxBundledClips) {
-        if (!list.empty())
-            list += ", ";
-        list += clip;
-    }
+    std::string list = ::xllama::nyx_animation_prompt_list();
     for (auto const& [stem, path] : ScanNyxLocalClips()) {
         (void)path;
-        if (list.find(stem) == std::string::npos)
-            list += ", " + stem;
+        if (!::xllama::nyx_animation_is_bundled(stem))
+            list += "; local clip: " + stem;
     }
     return list;
 }
@@ -183,25 +177,46 @@ const wchar_t* EmotionAnimation(std::string const& e) {
         return L"look-around";
     return L"talk";
 }
-// Intensity: 0 calm (idle/talk/think/shy-sway/look-around/sit),
-// 1 gesture (wave/pose/slow-turn), 2 big (dance/celebrate/walk and any
-// local/special clip, e.g. WickedWhims exports).
+// Intensity comes from the generated catalog (nyx_animations.h): 0 calm,
+// 1 gesture, 2 big. Unknown/local clips are gestures.
 int AnimIntensity(std::string const& n) {
-    if (n == "idle" || n == "talk" || n == "think" || n == "shy-sway" || n == "look-around" ||
-        n == "sit")
-        return 0;
-    if (n == "wave" || n == "pose" || n == "slow-turn")
-        return 1;
-    return 2;
+    return ::xllama::nyx_animation_intensity(n);
+}
+std::string LowerAscii(std::string text) {
+    for (char& ch : text)
+        ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+    return text;
+}
+// Zach explicitly asked for this move (named the clip/category or used a
+// direct cue): the intensity gate and cooldowns do not apply. UI panel
+// picks already bypass by playing directly in the renderer.
+bool ExplicitAnimAsk(std::string const& clip, std::string const& user) {
+    const std::string ctx = LowerAscii(user);
+    if (ctx.find(clip) != std::string::npos)
+        return true;
+    if (const auto* row = ::xllama::nyx_bundled_clip(clip)) {
+        if (ctx.find(row->category) != std::string::npos)
+            return true;
+        if (row->pose &&
+            (ctx.find("pose") != std::string::npos || ctx.find("sexy") != std::string::npos))
+            return true;
+    }
+    static const char* cues[] = {
+        "dance",       "celebrat", "party",    "walk",        "come here", "show me", "spin",
+        "turn around", "sexy",     "move for", "do it",       "pose for",  "wave",    "jump",
+        "run",         "fight",    "punch",    "kick",        "exercise",  "stretch", "sit down",
+        "lie down",    "lay down", "sleep",    "look around", "shy",       "think",   "talk to me"};
+    for (auto* cue : cues)
+        if (ctx.find(cue) != std::string::npos)
+            return true;
+    return false;
 }
 bool BigClipContext(std::string const& clip, std::string const& user, std::string const& reply) {
-    std::string ctx = user + " " + reply;
-    for (auto& ch : ctx)
-        ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
-    static const char* cues[] = {"dance",   "celebrat", "party",       "walk",    "come here",
-                                 "show me", "spin",     "turn around", "sexy",    "move for",
-                                 "do it",   "yes!",     "we did it",   "congrat", "birthday",
-                                 "rub",     "belly",    "touch",       "closer",  "pose for"};
+    if (ExplicitAnimAsk(clip, user))
+        return true;
+    const std::string ctx = LowerAscii(user + " " + reply);
+    static const char* cues[] = {"we did it", "congrat", "birthday", "yes!",
+                                 "closer",    "rub",     "belly",    "touch"};
     for (auto* cue : cues)
         if (ctx.find(cue) != std::string::npos)
             return true;
@@ -300,6 +315,35 @@ struct NyxRendererResolver
         const std::size_t slash = path.find_last_of(L'/');
         const std::wstring wname = slash == std::wstring::npos ? path : path.substr(slash + 1);
         const std::string name = ::xllama::wstring_to_utf8(wname);
+        // Bundled animation library: animations/<id>.glb + catalog.json,
+        // lazy-fetched by the renderer relative to nyx3d.html. The id must
+        // be a catalog clip, so no other package path resolves here.
+        const bool in_animations = path.find(L"/animations/") != std::wstring::npos;
+        if (in_animations && (name == "catalog.json" ||
+                              (name.size() > 4 && name.compare(name.size() - 4, 4, ".glb") == 0 &&
+                               ::xllama::nyx_bundled_clip(name.substr(0, name.size() - 4))))) {
+            auto installed =
+                winrt::Windows::ApplicationModel::Package::Current().InstalledLocation().Path();
+            const auto file = std::filesystem::path(std::wstring(installed.c_str())) / L"Assets" /
+                              L"animations" / name;
+            std::vector<std::uint8_t> bytes;
+            if (!ReadWholeFile(file, bytes)) {
+                ::xllama::log_output(
+                    ("[xllama] nyx3d: resolver could not read animations/" + name + "\n").c_str());
+                co_return nullptr;
+            }
+            ::xllama::log_output(("[xllama] nyx3d: serve animations/" + name + " " +
+                                  std::to_string(bytes.size()) + " bytes\n")
+                                     .c_str());
+            using namespace winrt::Windows::Storage::Streams;
+            InMemoryRandomAccessStream stream;
+            DataWriter writer(stream);
+            writer.WriteBytes(bytes);
+            writer.StoreAsync().get();
+            writer.DetachStream();
+            stream.Seek(0);
+            co_return stream;
+        }
         if (!::xllama::nyx_renderer_file_cap(name)) {
             ::xllama::log_output(("[xllama] nyx3d: resolver refused '" + name + "'\n").c_str());
             co_return nullptr;
@@ -312,10 +356,10 @@ struct NyxRendererResolver
                 ("[xllama] nyx3d: resolver could not read " + name + "\n").c_str());
             co_return nullptr;
         }
-        ::xllama::log_output(
-            ("[xllama] nyx3d: serve " + name + (override_ok ? " (override)" : " (baked)") + " " +
-             std::to_string(bytes.size()) + " bytes\n")
-                .c_str());
+        ::xllama::log_output(("[xllama] nyx3d: serve " + name +
+                              (override_ok ? " (override)" : " (baked)") + " " +
+                              std::to_string(bytes.size()) + " bytes\n")
+                                 .c_str());
         using namespace winrt::Windows::Storage::Streams;
         InMemoryRandomAccessStream stream;
         DataWriter writer(stream);
@@ -352,7 +396,33 @@ bool StageNyxRendererForAppData(std::string& detail) {
                   static_cast<std::streamsize>(bytes.size()));
         ok = ok && static_cast<bool>(out);
     }
+    // The animation catalog rides along so the panel lists the full library
+    // on this route too; clip GLBs themselves are host-fed on request
+    // (nyx-clip-request) instead of copying hundreds of files.
+    {
+        auto installed =
+            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation().Path();
+        const auto src = std::filesystem::path(std::wstring(installed.c_str())) / L"Assets" /
+                         L"animations" / L"catalog.json";
+        std::vector<std::uint8_t> bytes;
+        if (ReadWholeFile(src, bytes)) {
+            std::filesystem::create_directories(dir / L"animations", ec);
+            std::ofstream out(dir / L"animations" / L"catalog.json",
+                              std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        }
+    }
     return ok;
+}
+
+// Read one bundled clip / the catalog from the installed package.
+bool ReadBundledAnimationFile(std::string const& name, std::vector<std::uint8_t>& bytes) {
+    auto installed =
+        winrt::Windows::ApplicationModel::Package::Current().InstalledLocation().Path();
+    const auto file =
+        std::filesystem::path(std::wstring(installed.c_str())) / L"Assets" / L"animations" / name;
+    return ReadWholeFile(file, bytes);
 }
 
 } // namespace
@@ -678,7 +748,7 @@ void MainPageController::EnterNyxMode() {
         pss << pin.rdbuf();
         if (!pss.str().empty())
             m_system_prompt += "\nPersona notes (owner-updated):\n" + pss.str() +
-                           "\nYour name is Roxy (renamed from Nyx); always call yourself Roxy.";
+                               "\nYour name is Roxy (renamed from Nyx); always call yourself Roxy.";
     }
     if (!m_nyxReloadTimer) {
         m_nyxReloadTimer = DispatcherTimer{};
@@ -712,7 +782,7 @@ void MainPageController::EnterNyxMode() {
                    "Genuine, not cater-y, never painfully polite.\n";
         }
     }
-    m_nyxTalkButton.Focus(FocusState::Keyboard);  // visible focus ring
+    m_nyxTalkButton.Focus(FocusState::Keyboard); // visible focus ring
 }
 
 void MainPageController::ExitNyxMode() {
@@ -759,17 +829,28 @@ void MainPageController::OnNyxReply(std::string const& output_text) {
         std::string want = ParseAnimTag(output_text);
         if (want.empty())
             want = ::xllama::wstring_to_utf8(EmotionAnimation(m_nyx_emotion));
+        // Category words resolve to a representative clip; unknown tags
+        // (and poses the brain picked without Zach asking) fall to talk.
+        static std::size_t anim_pick = 0;
+        const std::string resolved = ::xllama::nyx_resolve_animation(want, anim_pick++);
+        if (!resolved.empty())
+            want = resolved;
+        const bool explicit_ask = ExplicitAnimAsk(want, m_nyx_last_user);
+        if (::xllama::nyx_animation_is_pose(want) && !explicit_ask)
+            want = "talk";
         auto now = std::chrono::steady_clock::now();
         int level = AnimIntensity(want);
         bool gated = false;
-        if (level == 2 && (!BigClipContext(want, m_nyx_last_user, output_text) ||
-                           now - m_nyx_last_big < std::chrono::seconds(90)))
-            gated = true;
-        if (level == 1 && now - m_nyx_last_gesture < std::chrono::seconds(25))
-            gated = true;
-        if (level > 0 && want == m_nyx_last_clip &&
-            now - m_nyx_last_clip_at < std::chrono::seconds(45))
-            gated = true;
+        if (!explicit_ask) {
+            if (level == 2 && (!BigClipContext(want, m_nyx_last_user, output_text) ||
+                               now - m_nyx_last_big < std::chrono::seconds(90)))
+                gated = true;
+            if (level == 1 && now - m_nyx_last_gesture < std::chrono::seconds(25))
+                gated = true;
+            if (level > 0 && want == m_nyx_last_clip &&
+                now - m_nyx_last_clip_at < std::chrono::seconds(45))
+                gated = true;
+        }
         if (gated) {
             ::xllama::log_output(("[xllama] nyx: anim gated " + want + " -> talk\n").c_str());
             want = "talk";
@@ -875,7 +956,7 @@ void MainPageController::OnNyx3dReady(std::string const& clips) {
     m_nyxWebView.Visibility(Visibility::Visible);
     WriteNyxRendererState("ready:" + clips);
     if (m_nyxStatus)
-        m_nyxStatus.Text(L"");  // loading indicator clears
+        m_nyxStatus.Text(L""); // loading indicator clears
     Nyx3dLoadLocalClipsAsync();
     std::ifstream in(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt");
     std::stringstream ss;
@@ -899,8 +980,8 @@ winrt::fire_and_forget MainPageController::NyxPollReadyAsync() {
         if (state.rfind("ready:", 0) == 0)
             self->OnNyx3dReady(state.substr(6));
         else if (state.rfind("error:", 0) == 0 && self->m_nyxStatus)
-            self->m_nyxStatus.Text(
-                winrt::hstring((L"3D error: " + ::xllama::utf8_to_wstring(state.substr(6))).c_str()));
+            self->m_nyxStatus.Text(winrt::hstring(
+                (L"3D error: " + ::xllama::utf8_to_wstring(state.substr(6))).c_str()));
     } catch (...) {
         // Page not up yet; next tick retries.
     }
@@ -929,7 +1010,8 @@ winrt::fire_and_forget MainPageController::Nyx3dScriptAsync(std::wstring fn, std
 }
 
 // Feed LocalState\animations clips to the renderer as base64 (InvokeScript
-// string bridge). 16 MB cap per file; larger files stay catalog-only.
+// string bridge). 32 MiB cap per file, the same bound the upload route
+// accepts (kNyxAnimationMaxBytes); larger files stay catalog-only.
 winrt::fire_and_forget MainPageController::Nyx3dLoadLocalClipsAsync() {
     for (auto const& [stem, path] : ScanNyxLocalClips()) {
         try {
@@ -937,7 +1019,7 @@ winrt::fire_and_forget MainPageController::Nyx3dLoadLocalClipsAsync() {
             if (!in)
                 continue;
             auto size = in.tellg();
-            if (size <= 0 || size > 16 * 1024 * 1024) {
+            if (size <= 0 || size > static_cast<std::streamoff>(::xllama::kNyxAnimationMaxBytes)) {
                 ::xllama::log_output(
                     ("[xllama] nyx3d: local clip skipped (size) " + stem + "\n").c_str());
                 continue;
@@ -952,6 +1034,48 @@ winrt::fire_and_forget MainPageController::Nyx3dLoadLocalClipsAsync() {
         } catch (...) {
             ::xllama::log_output(("[xllama] nyx3d: local clip failed " + stem + "\n").c_str());
         }
+    }
+}
+
+// Host-fed bundled clip: the renderer's relative fetch failed on this
+// navigation route, so read Assets/animations/<id>.glb and hand it over
+// as base64 with its catalog meta (loop/kind/category/intensity).
+winrt::fire_and_forget MainPageController::Nyx3dFeedBundledClipAsync(std::string id) {
+    try {
+        const auto* row = ::xllama::nyx_bundled_clip(id);
+        if (!row)
+            co_return;
+        std::vector<std::uint8_t> bytes;
+        if (!ReadBundledAnimationFile(id + ".glb", bytes)) {
+            ::xllama::log_output(("[xllama] nyx3d: bundled clip unreadable " + id + "\n").c_str());
+            co_return;
+        }
+        const std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        const std::string meta = std::string("{\"loop\":") + (row->loop ? "true" : "false") +
+                                 ",\"kind\":\"" + (row->pose ? "pose" : "animation") +
+                                 "\",\"category\":\"" + std::string(row->category) +
+                                 "\",\"intensity\":" + std::to_string(row->intensity) + "}";
+        auto args = winrt::single_threaded_vector<winrt::hstring>(
+            {winrt::hstring(::xllama::utf8_to_wstring(id).c_str()),
+             winrt::hstring(::xllama::utf8_to_wstring(Base64Encode(data)).c_str()),
+             winrt::hstring(::xllama::utf8_to_wstring(meta).c_str())});
+        co_await m_nyxWebView.InvokeScriptAsync(L"nyxLoadClip", args);
+    } catch (...) {
+        ::xllama::log_output(("[xllama] nyx3d: bundled clip feed failed " + id + "\n").c_str());
+    }
+}
+
+winrt::fire_and_forget MainPageController::Nyx3dFeedCatalogAsync() {
+    try {
+        std::vector<std::uint8_t> bytes;
+        if (!ReadBundledAnimationFile("catalog.json", bytes))
+            co_return;
+        const std::string json(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        auto args = winrt::single_threaded_vector<winrt::hstring>(
+            {winrt::hstring(::xllama::utf8_to_wstring(json).c_str())});
+        co_await m_nyxWebView.InvokeScriptAsync(L"nyxCatalog", args);
+    } catch (...) {
+        ::xllama::log_output("[xllama] nyx3d: catalog feed failed\n");
     }
 }
 
@@ -980,6 +1104,10 @@ void MainPageController::WireNyxButtons() {
                     s->m_nyxWebView.Focus(FocusState::Programmatic);
                 } else if (msg == L"nyx-phone-open") {
                     s->OpenNyxPhone();
+                } else if (msg.rfind(L"nyx-clip-request:", 0) == 0) {
+                    s->Nyx3dFeedBundledClipAsync(::xllama::wstring_to_utf8(msg.substr(17)));
+                } else if (msg == L"nyx-catalog-request") {
+                    s->Nyx3dFeedCatalogAsync();
                 } else if (msg.rfind(L"nyx-anim:", 0) == 0) {
                     s->m_nyx_anim = ::xllama::wstring_to_utf8(msg.substr(9));
                 } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
@@ -1009,20 +1137,20 @@ void MainPageController::WireNyxButtons() {
                 }
             });
         m_nyxWebView.NavigationFailed(
-            [weak](IInspectable const&,
-                   winrt::Windows::UI::Xaml::Controls::WebViewNavigationFailedEventArgs const&
-                       args) {
+            [weak](
+                IInspectable const&,
+                winrt::Windows::UI::Xaml::Controls::WebViewNavigationFailedEventArgs const& args) {
                 auto s = weak.lock();
                 if (!s)
                     return;
                 const std::string detail =
                     "status=" + std::to_string(static_cast<int>(args.WebErrorStatus())) + " uri=" +
-                    (args.Uri() ? ::xllama::wstring_to_utf8(std::wstring(args.Uri().ToString().c_str()))
-                                : std::string("(none)"));
-                ::xllama::log_output(
-                    ("[xllama] nyx3d: navigation failed attempt " +
-                     std::to_string(s->m_nyx_nav_attempt) + " " + detail + "\n")
-                        .c_str());
+                    (args.Uri()
+                         ? ::xllama::wstring_to_utf8(std::wstring(args.Uri().ToString().c_str()))
+                         : std::string("(none)"));
+                ::xllama::log_output(("[xllama] nyx3d: navigation failed attempt " +
+                                      std::to_string(s->m_nyx_nav_attempt) + " " + detail + "\n")
+                                         .c_str());
                 s->m_nyx3d_ready = false;
                 if (!s->m_nyx_nav_history.empty())
                     s->m_nyx_nav_history += " | ";
@@ -1051,17 +1179,17 @@ void MainPageController::WireNyxButtons() {
                     if (s->m_nyxStatus)
                         s->m_nyxStatus.Text(L"3D loading (appx-web)...");
                     s->m_nyxWebView.Visibility(Visibility::Visible);
-                    s->m_nyxWebView.Navigate(winrt::Windows::Foundation::Uri(
-                        L"ms-appx-web:///Assets/nyx3d.html"));
+                    s->m_nyxWebView.Navigate(
+                        winrt::Windows::Foundation::Uri(L"ms-appx-web:///Assets/nyx3d.html"));
                     return;
                 }
                 s->WriteNyxRendererState("navigation-failed:" + s->m_nyx_nav_history +
                                          " preflight " + NyxRendererPreflight());
                 if (s->m_nyxStatus)
-                    s->m_nyxStatus.Text(winrt::hstring(
-                        (L"3D error: navigation failed " +
-                         ::xllama::utf8_to_wstring(detail) + L" (picture shown)")
-                            .c_str()));
+                    s->m_nyxStatus.Text(
+                        winrt::hstring((L"3D error: navigation failed " +
+                                        ::xllama::utf8_to_wstring(detail) + L" (picture shown)")
+                                           .c_str()));
                 s->m_nyxWebView.Visibility(Visibility::Collapsed);
             });
     }
@@ -1182,10 +1310,10 @@ void MainPageController::OpenNyxPhone() {
     m_nyxPhoneCol.Width(GridLengthHelper::FromValueAndType(320, GridUnitType::Pixel));
     m_nyxPhoneView.Visibility(Visibility::Visible);
     if (url.empty())
-        url = "https://perchance.org/k8f1rmrngd";  // Zach's generator, Dec 20
+        url = "https://perchance.org/k8f1rmrngd"; // Zach's generator, Dec 20
     if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) {
-        m_nyxPhoneView.Navigate(
-            winrt::Windows::Foundation::Uri(winrt::hstring(::xllama::utf8_to_wstring(url).c_str())));
+        m_nyxPhoneView.Navigate(winrt::Windows::Foundation::Uri(
+            winrt::hstring(::xllama::utf8_to_wstring(url).c_str())));
         m_nyxCaption.Text(L"Phone spot open. B closes it; reopen to retry if it fails to start.");
     } else {
         m_nyxPhoneView.NavigateToString(

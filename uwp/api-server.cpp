@@ -2778,7 +2778,7 @@ void handle_delete(StreamSocket const& socket, const std::string& body) {
 
 // ---------------------------------------------------------------------------
 // Nyx animations (/api/animations, nyx_animations.h) and hot updates
-// (/api/nyx/*, nyx_hot_update.h): the bundled starter clips plus operator
+// (/api/nyx/*, nyx_hot_update.h): the bundled animation library plus operator
 // .vrma/.glb files in LocalState\animations\, the persona notes and an
 // update notice in LocalState, so Nyx content changes from the LAN without
 // a new package or a restart. The catalog shape, the bundled list, the
@@ -3194,14 +3194,9 @@ void handle_nyx_status(StreamSocket const& socket) {
     const std::vector<::xllama::NyxAnimationEntry> local =
         local_animation_entries(animations_dir());
     ::xllama::NyxHotStatus status;
-    status.animations_bundled = ::xllama::kNyxBundledAnimations.size();
+    status.animations_bundled = ::xllama::nyx_animations_bundled_count();
     status.animations_local = local.size();
-    std::size_t shadowed = 0;
-    for (const std::string_view name : ::xllama::kNyxBundledAnimations) {
-        if (std::any_of(local.begin(), local.end(),
-                        [name](const ::xllama::NyxAnimationEntry& e) { return e.name == name; }))
-            ++shadowed;
-    }
+    const std::size_t shadowed = ::xllama::nyx_animations_shadowed(local);
     status.animations_total = status.animations_bundled - shadowed + status.animations_local;
     status.persona_present =
         nyx_file_present(local_root() / std::string(::xllama::kNyxPersonaFile));
@@ -3241,16 +3236,14 @@ void handle_nyx_status(StreamSocket const& socket) {
     // than widening NyxHotStatus for one consumer, so a coordinator can
     // confirm a PUT /api/nyx/voice push landed whole.
     std::string json = ::xllama::nyx_status_json(status);
-    const std::filesystem::path voice_dir =
-        local_root() / std::string(::xllama::kNyxVoiceDir);
+    const std::filesystem::path voice_dir = local_root() / std::string(::xllama::kNyxVoiceDir);
     std::string voice = ",\"voice\":{\"preset\":\"" +
                         std::string(::xllama::kNyxVoiceDefaultPreset) + "\",\"files\":{";
     bool voice_present = true;
     bool first_file = true;
-    for (const std::string_view name : {::xllama::kNyxVoiceModelFile,
-                                        ::xllama::kNyxVoiceVoicesFile,
-                                        ::xllama::kNyxVoiceLexiconFile,
-                                        ::xllama::kNyxVoiceTokensFile}) {
+    for (const std::string_view name :
+         {::xllama::kNyxVoiceModelFile, ::xllama::kNyxVoiceVoicesFile,
+          ::xllama::kNyxVoiceLexiconFile, ::xllama::kNyxVoiceTokensFile}) {
         std::error_code ec;
         const std::filesystem::path path = voice_dir / std::string(name);
         const std::uint64_t bytes =
@@ -3342,8 +3335,7 @@ void handle_nyx_phone_url_put(StreamSocket const& socket, const HttpRequest& req
     std::string url = req.body;
     while (!url.empty() && (url.back() == '\n' || url.back() == '\r' || url.back() == ' '))
         url.pop_back();
-    if (url.size() > 2048 ||
-        (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0)) {
+    if (url.size() > 2048 || (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0)) {
         write_response(socket, "400 Bad Request",
                        ollama_error_json("phone-url must be an http(s) URL under 2048 bytes"));
         return;
@@ -3394,9 +3386,9 @@ void handle_nyx_voice_put(StreamSocket const& socket, const HttpRequest& req) {
         return;
     }
     if (req.body.size() > cap) {
-        write_response(socket, "413 Payload Too Large",
-                       ollama_error_json("voice file larger than " + std::to_string(cap) +
-                                         " bytes"));
+        write_response(
+            socket, "413 Payload Too Large",
+            ollama_error_json("voice file larger than " + std::to_string(cap) + " bytes"));
         return;
     }
     std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
