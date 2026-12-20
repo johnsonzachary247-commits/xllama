@@ -128,6 +128,8 @@ HttpHead parse_http_head(std::string_view data, size_t max_body) {
             head.has_origin = true;
             head.origin = std::string(value);
         }
+        if (key == "host")
+            head.host = std::string(value);
         if (key == "authorization") {
             if (head.has_authorization && value != head.authorization)
                 return fail(400, "conflicting Authorization");

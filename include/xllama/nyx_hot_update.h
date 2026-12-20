@@ -52,7 +52,7 @@ inline constexpr std::array<NyxRendererFile, 4> kNyxRendererFiles = {{
     {"nyx3d.html", 512 * 1024},
     {"three.min.js", 2 * 1024 * 1024},
     {"GLTFLoader.js", 1024 * 1024},
-    {"nyx-model.glb", 32 * 1024 * 1024},
+    {"nyx-model.glb", 64 * 1024 * 1024},
 }};
 
 // The cap for one patchable renderer file, or nullopt for any other name.

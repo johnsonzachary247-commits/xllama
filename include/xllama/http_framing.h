@@ -40,6 +40,9 @@ struct HttpHead {
     // must agree.
     bool has_authorization = false;
     std::string authorization;
+    // The Host header as sent; the server's own upload page is same-origin
+    // (Origin http://<host>), which the origin policy allows explicitly.
+    std::string host;
 };
 
 // Offset just past "\r\n\r\n", or npos while the head is incomplete.

@@ -282,6 +282,10 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `GET`     | `/api/nyx/renderer`        | One renderer override's raw bytes, `?name=<file>`, or `404` when the baked file is in force ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                              |
 | `PUT`     | `/api/nyx/renderer`        | Patch one 3D-stage file (`?name=nyx3d.html\|three.min.js\|GLTFLoader.js\|nyx-model.glb`, raw bytes, per-file cap); the running stage re-navigates live ([Nyx hot updates](#nyx-hot-updates-apinyx)).   |
 | `DELETE`  | `/api/nyx/renderer`        | Remove one renderer override, `?name=<file>`, back to the package-baked file ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                             |
+| `GET`     | `/api/nyx/model`           | Custom Roxy model state: `custom`, `bytes`, `name`, `max_bytes` ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                          |
+| `PUT`     | `/api/nyx/model`           | Upload a rigged `.glb` character model (`?name=<file.glb>`, raw bytes, at most 64 MiB, validated); replaces Roxy and hot-reloads ([Nyx hot updates](#nyx-hot-updates-apinyx)).                         |
+| `DELETE`  | `/api/nyx/model`           | Remove the custom model and revert to the built-in Roxy ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                                  |
+| `GET`     | `/api/nyx/model/upload`    | Browser upload page for a custom `.glb` model, with progress and revert ([Nyx hot updates](#nyx-hot-updates-apinyx)).                                                                                  |
 | `POST`    | `/v1/chat/completions`     | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                                                         |
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
@@ -1717,7 +1721,7 @@ poll.
 
 `PUT /api/nyx/renderer?name=<file>` patches one 3D-stage file. Only the
 four exact names the stage loads are accepted — `nyx3d.html` (512 KiB cap),
-`three.min.js` (2 MiB), `GLTFLoader.js` (1 MiB), `nyx-model.glb` (32 MiB) —
+`three.min.js` (2 MiB), `GLTFLoader.js` (1 MiB), `nyx-model.glb` (64 MiB) —
 as raw request bytes; anything else is `400`, an empty body is `400`, and
 past the cap is `413`. The file lands in `LocalState\nyx-renderer\`, where
 the WebView's stream resolver prefers it over the package-baked `Assets`
@@ -1732,6 +1736,27 @@ files alike (script tags and the model `XMLHttpRequest` included), and a
 stage failure shows its error text on screen and in `renderer.state`
 instead of silently falling back to the portrait; a bad local clip or a JS
 error after the stage is ready is a status-line note, not a teardown.
+
+`PUT /api/nyx/model?name=<file.glb>` replaces Roxy's character model with
+a user-supplied rigged **glTF Binary** (raw body, no multipart). The body
+is validated before it can shadow the baked model — glTF magic, version 2,
+declared length matching the upload, a JSON chunk holding meshes and a
+skin/rig, at most **64 MiB** (`413` past it; reduce texture size or vertex
+count in the export) — and lands in the same
+`LocalState\nyx-renderer\nyx-model.glb` override slot, so it survives an
+update-in-place and the stage hot-reloads it on the next poll.
+`GET /api/nyx/model` reports `{"custom":bool,"bytes":N,"name":"..."}`
+(also spliced into `/api/nyx/status` as `custom_model`), and
+`DELETE /api/nyx/model` removes the custom model and reverts to the
+built-in one. From a PC browser, `GET /api/nyx/model/upload` serves an
+upload page with a file picker, progress bar and revert button (the
+server's own origin is allowed; a set LAN token is asked for once).
+The renderer retargets the bundled clip library onto the custom rig by
+humanoid bone-name aliases (Blender `UpperArm.L`/`Hand.L`/`Toes.L`,
+Mixamo, VRM humanoid), normalizes height/grounding, and drives
+blink/mouth/gaze morphs and hair/breast spring bones when the rig names
+them; a rig whose bones map fewer than eight humanoid roles plays only
+its own baked clips.
 
 If a mutation lands but the reload touch fails, the reply is `500` saying
 so and naming the retry: the stored change stands, and

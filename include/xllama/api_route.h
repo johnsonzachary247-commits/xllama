@@ -49,6 +49,10 @@ enum class ApiRoute {
     NyxPhoneUrl,       // GET /api/nyx/phone-url: phone-spot URL, or empty
     NyxPhoneUrlPut,    // PUT /api/nyx/phone-url: set it (https/http only)
     NyxVoicePut,       // PUT /api/nyx/voice?name=<file>: one Kokoro pack file
+    NyxModel,          // GET /api/nyx/model: custom GLB state (nyx_model.h)
+    NyxModelPut,       // PUT /api/nyx/model?name=<file.glb>: replace Roxy's model
+    NyxModelDelete,    // DELETE /api/nyx/model: back to the baked model
+    NyxModelUpload,    // GET /api/nyx/model/upload: PC upload page (progress)
 };
 
 struct ApiRouteEntry {
@@ -98,6 +102,10 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"GET", "/api/nyx/phone-url", ApiRoute::NyxPhoneUrl},
     {"PUT", "/api/nyx/phone-url", ApiRoute::NyxPhoneUrlPut},
     {"PUT", "/api/nyx/voice", ApiRoute::NyxVoicePut},
+    {"GET", "/api/nyx/model", ApiRoute::NyxModel},
+    {"PUT", "/api/nyx/model", ApiRoute::NyxModelPut},
+    {"DELETE", "/api/nyx/model", ApiRoute::NyxModelDelete},
+    {"GET", "/api/nyx/model/upload", ApiRoute::NyxModelUpload},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

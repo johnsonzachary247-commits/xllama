@@ -14,6 +14,7 @@
 // guard). Sockets + Json are the WinRT namespaces pch.h does not already pull in.
 #include "pch.h"
 #include <atomic>
+#include <cctype>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Networking.Sockets.h>
@@ -52,6 +53,7 @@
     #include "xllama/multipart.h"
     #include "xllama/nyx_animations.h"
     #include "xllama/nyx_hot_update.h"
+    #include "xllama/nyx_model.h"
     #include "xllama/nyx_voice.h"
     #include "xllama/path_utils.h"
     #include "xllama/personalize.h"
@@ -183,6 +185,7 @@ struct HttpRequest {
     std::string origin;
     bool has_authorization = false; // the Authorization header: the API token (#968)
     std::string authorization;
+    std::string host; // Host header; same-origin check for the upload page
     // 0 = a complete, exactly framed request. Otherwise the 4xx to answer with
     // (parse_http_head's codes, 400 for a short body, 408 past a deadline).
     int status = 400;
@@ -253,6 +256,7 @@ HttpRequest read_request(StreamSocket const& socket) {
     const ::xllama::ApiRoute head_route = ::xllama::resolve_api_route(head.method, head.path);
     const bool large_upload = head_route == ::xllama::ApiRoute::AnimationsUpload ||
                               head_route == ::xllama::ApiRoute::NyxRendererPut ||
+                              head_route == ::xllama::ApiRoute::NyxModelPut ||
                               head_route == ::xllama::ApiRoute::NyxVoicePut;
     if (head.content_length > ::xllama::kHttpMaxBody && !large_upload) {
         req.status = 413;
@@ -266,6 +270,7 @@ HttpRequest read_request(StreamSocket const& socket) {
     req.origin = head.origin;
     req.has_authorization = head.has_authorization;
     req.authorization = head.authorization;
+    req.host = head.host;
     req.content_type = head.content_type;
 
     // An upload gets a deadline per 8 MiB (at least the four the 32 MiB
@@ -3186,6 +3191,94 @@ void handle_nyx_renderer_get(StreamSocket const& socket, const HttpRequest& req)
     write_raw_bytes(socket, ::xllama::http_response("200 OK", "application/octet-stream", body));
 }
 
+// Custom character model (/api/nyx/model, nyx_model.h): a user .glb in the
+// nyx-renderer override slot, validated before it can shadow the baked
+// model. DELETE reverts. The upload page is the PC-facing half.
+std::string custom_model_name_locked() {
+    std::string name;
+    if (read_nyx_file(renderer_dir() / std::string(::xllama::kNyxCustomModelNameFile), 256, name) !=
+        NyxFileRead::Ok)
+        return {};
+    while (!name.empty() && (name.back() == '\n' || name.back() == '\r'))
+        name.pop_back();
+    return name;
+}
+
+void handle_nyx_model_get(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    const std::filesystem::path path = renderer_dir() / std::string(::xllama::kNyxCustomModelFile);
+    std::error_code ec;
+    const bool custom = std::filesystem::is_regular_file(path, ec) &&
+                        std::filesystem::file_size(path, ec) > 0 && !ec;
+    const std::uint64_t bytes = custom ? std::filesystem::file_size(path, ec) : 0;
+    write_response(socket, "200 OK",
+                   ::xllama::nyx_custom_model_status_json(
+                       custom, bytes, custom ? custom_model_name_locked() : std::string()));
+}
+
+void handle_nyx_model_put(StreamSocket const& socket, const HttpRequest& req) {
+    if (req.body.size() > ::xllama::kNyxCustomModelMaxBytes) {
+        write_response(socket, "413 Payload Too Large",
+                       ollama_error_json("model larger than 64 MiB: reduce "
+                                         "textures/vertices in the export"));
+        return;
+    }
+    const std::string error = ::xllama::nyx_custom_model_error(req.body);
+    if (!error.empty()) {
+        write_response(socket, "400 Bad Request", ollama_error_json(error));
+        return;
+    }
+    const std::optional<std::string> raw = ::xllama::nyx_animation_query_name(req.query);
+    const std::string name = ::xllama::nyx_custom_model_name(raw ? *raw : "custom.glb");
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    if (!ensure_animations_dir(renderer_dir())) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not create LocalState\\nyx-renderer"));
+        return;
+    }
+    if (!::xllama::replace_file_bytes(renderer_dir() / std::string(::xllama::kNyxCustomModelFile),
+                                      req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not write the custom model"));
+        return;
+    }
+    ::xllama::replace_file_bytes(renderer_dir() / std::string(::xllama::kNyxCustomModelNameFile),
+                                 name);
+    ::xllama::log_output("[xllama] api: custom model " + name + " (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "custom model stored"))
+        return;
+    write_response(socket, "200 OK",
+                   ::xllama::nyx_custom_model_status_json(true, req.body.size(), name));
+}
+
+void handle_nyx_model_delete(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    const std::filesystem::path path = renderer_dir() / std::string(::xllama::kNyxCustomModelFile);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        write_response(socket, "404 Not Found",
+                       ollama_error_json("no custom model; the built-in model is in force"));
+        return;
+    }
+    const std::uint64_t bytes = std::filesystem::file_size(path, ec);
+    if (ec || !std::filesystem::remove(path, ec)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not remove the custom model"));
+        return;
+    }
+    std::filesystem::remove(renderer_dir() / std::string(::xllama::kNyxCustomModelNameFile), ec);
+    ::xllama::log_output("[xllama] api: custom model removed, built-in restored\n");
+    if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "custom model removed"))
+        return;
+    write_response(socket, "200 OK", ::xllama::nyx_custom_model_status_json(false, bytes, ""));
+}
+
+void handle_nyx_model_upload_page(StreamSocket const& socket) {
+    write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/html; charset=utf-8",
+                                                    ::xllama::nyx_custom_model_upload_page()));
+}
+
 // GET /api/nyx/status: the hot-update state in one reply (nyx_hot_update.h).
 // Read-only: it creates nothing, so a status poll on a fresh install leaves
 // LocalState as it found it.
@@ -3257,6 +3350,19 @@ void handle_nyx_status(StreamSocket const& socket) {
     }
     voice += "},\"present\":" + std::string(voice_present ? "true" : "false") + "}";
     json.insert(json.size() - 1, voice);
+    {
+        const std::filesystem::path path =
+            renderer_dir() / std::string(::xllama::kNyxCustomModelFile);
+        std::error_code ec;
+        const bool custom = std::filesystem::is_regular_file(path, ec) &&
+                            std::filesystem::file_size(path, ec) > 0 && !ec;
+        const std::uint64_t bytes = custom ? std::filesystem::file_size(path, ec) : 0;
+        const std::string model =
+            ",\"custom_model\":" +
+            ::xllama::nyx_custom_model_status_json(
+                custom, bytes, custom ? custom_model_name_locked() : std::string());
+        json.insert(json.size() - 1, model);
+    }
     write_response(socket, "200 OK", json);
 }
 
@@ -3525,6 +3631,18 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         {
             std::lock_guard<std::mutex> lock(g_state_mtx);
             origin_ok = ::xllama::api_origin_allowed(g_origin_policy, req.has_origin, req.origin);
+            // The server's own pages (the model upload page) are same-origin:
+            // Origin http://<the Host the browser dialed>. A foreign page
+            // cannot claim that Origin, so this opens nothing cross-site.
+            if (!origin_ok && req.has_origin && !req.host.empty()) {
+                std::string own = "http://" + req.host;
+                std::string got = req.origin;
+                for (char& c : own)
+                    c = static_cast<char>(std::tolower((unsigned char)c));
+                for (char& c : got)
+                    c = static_cast<char>(std::tolower((unsigned char)c));
+                origin_ok = got == own;
+            }
         }
         if (!origin_ok) {
             ::xllama::log_output("[xllama] api: refused origin " + req.origin + " for " +
@@ -3690,6 +3808,22 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxRendererDelete) {
             handle_nyx_renderer_delete(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModel) {
+            handle_nyx_model_get(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelPut) {
+            handle_nyx_model_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelDelete) {
+            handle_nyx_model_delete(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelUpload) {
+            handle_nyx_model_upload_page(socket);
             return;
         }
 

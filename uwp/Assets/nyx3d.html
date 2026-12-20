@@ -347,7 +347,7 @@
         }
       for (var name in dict) {
         var n = name.toLowerCase();
-        if (/blink|eye.*close|close.*eye|wink/.test(n)) entry.blink.push(dict[name]);
+        if (/blink|eye.*close|close.*eye|wink|eyelid/.test(n)) entry.blink.push(dict[name]);
         else if (/^(aa|a|mouth.*open|open.*mouth|jaw)/.test(n) || n === 'fcl_mth_a')
           entry.mouth.push(dict[name]);
         else if (/fcl_all_joy|joy|smile/.test(n)) entry.joy.push(dict[name]);
@@ -358,6 +358,17 @@
 
   function frameModel(root) {
     var box = new THREE.Box3().setFromObject(root);
+    // Custom models arrive at any unit scale (Blender ~0.95, Mixamo cm):
+    // normalize to a 1.62 m stage height so camera, ground disc and clip
+    // hips travel agree, then re-measure for grounding.
+    var rawH = box.getSize(new THREE.Vector3()).y;
+    if (rawH > 0.05 && (rawH < 1.25 || rawH > 2.0)) {
+      var k = 1.62 / rawH;
+      root.scale.multiplyScalar(k);
+      root.updateMatrixWorld(true);
+      box = new THREE.Box3().setFromObject(root);
+      dbg('model scaled x' + k.toFixed(3) + ' from h=' + rawH.toFixed(2));
+    }
     var size = box.getSize(new THREE.Vector3());
     var center = box.getCenter(new THREE.Vector3());
     // Feet on the ground disc, centred horizontally.
@@ -563,6 +574,215 @@
     return new THREE.AnimationClip(name, dur, tracks);
   }
 
+
+  // ---- Custom-model retargeting -------------------------------------------
+  // Bundled clips are baked to the built-in model's bone names. A custom
+  // GLB (Blender Roxy: UpperArm.L, Hand.L, Toes.L...) binds almost none of
+  // them, so clips retarget by humanoid role: clip bone -> role -> custom
+  // bone, world-delta rotation like retargetVRMA. Roles use VRM humanoid
+  // names so a VRM custom model and an alias-mapped rig share one path.
+  function humanoidRole(rawName) {
+    var n = String(rawName || '').toLowerCase();
+    var side = '';
+    if (/left/.test(n) || /(^|[._\-\s])l($|[._\-\s])/.test(n) || /_l$/.test(n)) side = 'left';
+    else if (/right/.test(n) || /(^|[._\-\s])r($|[._\-\s])/.test(n) || /_r$/.test(n)) side = 'right';
+    var b = n.replace(/left|right/g, '').replace(/[^a-z0-9]/g, '');
+    b = b.replace(/^(mixamorig|armature|rig|def|org|ctrl)/, '');
+    if (side && (b.slice(-1) === 'l' || b.slice(-1) === 'r')) b = b.slice(0, -1);
+    // GLTFLoader sanitizes 'UpperArm.L' to 'UpperArmL': a trailing l/r on a
+    // paired bone name is the side, with no separator left to detect.
+    if (!side && /(arm|leg|hand|foot|shoulder|sholder|clavicle|eye|toe|toes|thumb|index|middle|ring|little|pinky|proximal|intermediate|distal|metacarpal|[0-3])[lr]$/.test(b)) {
+      side = b.slice(-1) === 'l' ? 'left' : 'right';
+      b = b.slice(0, -1);
+    }
+    var core = { hips:'hips', pelvis:'hips', spine:'spine', chest:'chest',
+      upperchest:'upperChest', neck:'neck', head:'head', jaw:'jaw' };
+    if (core[b]) return core[b];
+    if (!side) return '';
+    var paired = { shoulder:'Shoulder', sholder:'Shoulder', clavicle:'Shoulder',
+      upperarm:'UpperArm', arm:'UpperArm', lowerarm:'LowerArm', forearm:'LowerArm',
+      elbow:'LowerArm', hand:'Hand', wrist:'Hand', eye:'Eye',
+      upperleg:'UpperLeg', thigh:'UpperLeg', leg:'UpperLeg',
+      lowerleg:'LowerLeg', shin:'LowerLeg', calf:'LowerLeg', knee:'LowerLeg',
+      foot:'Foot', ankle:'Foot', toes:'Toes', toe:'Toes' };
+    if (paired[b]) return side + paired[b];
+    var finger = b.match(/^(thumb|index|middle|ring|little|pinky)(.*)$/);
+    if (finger) {
+      var f = finger[1] === 'pinky' ? 'little' : finger[1];
+      var seg = finger[2];
+      var part = /metacarpal|^0$/.test(seg) ? 'Metacarpal'
+        : /proximal|^1$/.test(seg) ? 'Proximal'
+        : /intermediate|middle|^2$/.test(seg) ? 'Intermediate'
+        : /distal|tip|^3$/.test(seg) ? 'Distal' : '';
+      if (part) return side + f.charAt(0).toUpperCase() + f.slice(1) + part;
+    }
+    return '';
+  }
+  // Fill targetHuman from bone-name aliases for whatever the VRM extension
+  // did not name (a plain Blender/Mixamo GLB has no humanoid extension).
+  function buildHumanoidAlias() {
+    var filled = 0;
+    for (var name in modelBoneNames) {
+      var role = humanoidRole(name);
+      if (role && !targetHuman[role]) { targetHuman[role] = name; filled++; }
+    }
+    if (filled) dbg('humanoid alias roles:' + filled);
+    return filled;
+  }
+  // Retarget one parsed clip (source skeleton in the clip GLB's JSON) onto
+  // the loaded model. Null when too few roles map to be a body.
+  function retargetClipGLB(name, buf, clip) {
+    var g = parseGLB(buf), nodes = g.json.nodes || [];
+    var parent = {};
+    nodes.forEach(function (nd, i) {
+      (nd.children || []).forEach(function (c) { parent[c] = i; });
+    });
+    function q(a) { return new THREE.Quaternion(a[0], a[1], a[2], a[3]); }
+    var restLocal = nodes.map(function (nd) {
+      return { rot: q(nd.rotation || [0,0,0,1]),
+               pos: new THREE.Vector3().fromArray(nd.translation || [0,0,0]) };
+    });
+    var restWorld = {};
+    function solveRest(i) {
+      if (restWorld[i]) return restWorld[i];
+      if (i in parent) {
+        var pw = solveRest(parent[i]);
+        restWorld[i] = { rot: pw.rot.clone().multiply(restLocal[i].rot),
+          pos: restLocal[i].pos.clone().applyQuaternion(pw.rot).add(pw.pos) };
+      } else restWorld[i] = { rot: restLocal[i].rot.clone(), pos: restLocal[i].pos.clone() };
+      return restWorld[i];
+    }
+    nodes.forEach(function (_, i) { solveRest(i); });
+    // Clip tracks by sanitized node name (GLTFLoader renames the same way).
+    var trackByBone = {}, times = null;
+    clip.tracks.forEach(function (tr) {
+      var bone = tr.name.substring(0, tr.name.lastIndexOf('.'));
+      var prop = tr.name.substring(tr.name.lastIndexOf('.') + 1);
+      trackByBone[bone + ':' + prop] = tr;
+      if (!times || tr.times.length > times.length) times = tr.times;
+    });
+    if (!times || !times.length) return null;
+    function sampleQuat(bone, t) {
+      var tr = trackByBone[bone + ':quaternion'];
+      if (!tr) return null;
+      var ts = tr.times, vs = tr.values;
+      t = Math.max(ts[0], Math.min(ts[ts.length - 1], t));
+      var k = 0;
+      while (k < ts.length - 2 && ts[k + 1] < t) k++;
+      var a = new THREE.Quaternion(vs[k*4], vs[k*4+1], vs[k*4+2], vs[k*4+3]);
+      if (k + 1 >= ts.length) return a;
+      var f = ts[k+1] === ts[k] ? 0 : (t - ts[k]) / (ts[k+1] - ts[k]);
+      return a.slerp(new THREE.Quaternion(vs[k*4+4], vs[k*4+5], vs[k*4+6], vs[k*4+7]), f);
+    }
+    function samplePos(bone, t) {
+      var tr = trackByBone[bone + ':position'];
+      if (!tr) return null;
+      var ts = tr.times, vs = tr.values;
+      t = Math.max(ts[0], Math.min(ts[ts.length - 1], t));
+      var k = 0;
+      while (k < ts.length - 2 && ts[k + 1] < t) k++;
+      var a = new THREE.Vector3(vs[k*3], vs[k*3+1], vs[k*3+2]);
+      if (k + 1 >= ts.length) return a;
+      var f = ts[k+1] === ts[k] ? 0 : (t - ts[k]) / (ts[k+1] - ts[k]);
+      return a.lerp(new THREE.Vector3(vs[k*3+3], vs[k*3+4], vs[k*3+5]), f);
+    }
+    var mapped = {};  // target bone -> source node index
+    nodes.forEach(function (nd, i) {
+      var role = humanoidRole(nd.name);
+      if (role && targetHuman[role] && mapped[targetHuman[role]] === undefined)
+        mapped[targetHuman[role]] = i;
+    });
+    if (Object.keys(mapped).length < 8) return null;
+    var srcHips = mapped[targetHuman.hips];
+    // Bundled clips lost their armature root: their world is Z-up, facing
+    // -Y (Blender space), while the stage is Y-up facing +Z. Detect from
+    // the rest skeleton and conjugate deltas by Rx(-90) when needed; a
+    // Y-up clip (local upload) passes through unchanged.
+    var axisC = new THREE.Quaternion();
+    var hipsScale = 1;
+    if (srcHips !== undefined) {
+      var footIdx = mapped[targetHuman.leftFoot];
+      var legLen = footIdx !== undefined
+        ? restWorld[srcHips].pos.distanceTo(restWorld[footIdx].pos) : 0;
+      if (hipsWorldRest && legLen > 0.01) hipsScale = hipsWorldRest.y / legLen;
+      var upZ = restWorld[srcHips].pos.z -
+        (footIdx !== undefined ? restWorld[footIdx].pos.z : 0);
+      var upY = restWorld[srcHips].pos.y -
+        (footIdx !== undefined ? restWorld[footIdx].pos.y : 0);
+      if (upZ > Math.abs(upY) * 1.5)
+        axisC.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    }
+    // Resample at 30 fps: bundled clips carry sparse keys (walk: 3), and
+    // retargeting only at key times would interpolate through identity.
+    var dur = clip.duration || times[times.length - 1];
+    var outTimes = [];
+    for (var fr = 0; fr <= Math.round(dur * 30); fr++) outTimes.push(fr / 30);
+    times = outTimes;
+    var trackVals = {}, hipsVals = [];
+    for (var tn in mapped) trackVals[tn] = [];
+    for (var fi = 0; fi < times.length; fi++) {
+      var t = times[fi];
+      var world = {};
+      function solveWorld(i) {
+        if (world[i]) return world[i];
+        var lr = sampleQuat(sanitizeName(nodes[i].name), t) || restLocal[i].rot;
+        var lp = samplePos(sanitizeName(nodes[i].name), t) || restLocal[i].pos;
+        if (i in parent) {
+          var pw = solveWorld(parent[i]);
+          world[i] = { rot: pw.rot.clone().multiply(lr),
+                       pos: lp.clone().applyQuaternion(pw.rot).add(pw.pos) };
+        } else world[i] = { rot: lr.clone(), pos: lp.clone() };
+        return world[i];
+      }
+      nodes.forEach(function (_, i) { solveWorld(i); });
+      var desired = {};
+      function desiredFor(bone) {
+        if (desired[bone]) return desired[bone];
+        if (mapped[bone] !== undefined) {
+          var sn = mapped[bone];
+          var d = world[sn].rot.clone().multiply(restWorld[sn].rot.clone().invert());
+          d = axisC.clone().multiply(d).multiply(axisC.clone().invert());
+          desired[bone] = d.multiply(targetRestW[bone] || new THREE.Quaternion()).normalize();
+        } else if (targetParent[bone]) {
+          var rel = (targetRestW[targetParent[bone]] || new THREE.Quaternion()).clone()
+            .invert().multiply(targetRestW[bone] || new THREE.Quaternion());
+          desired[bone] = desiredFor(targetParent[bone]).clone().multiply(rel).normalize();
+        } else desired[bone] = (targetRestW[bone] || new THREE.Quaternion()).clone();
+        return desired[bone];
+      }
+      for (var tb in mapped) {
+        var dw = desiredFor(tb);
+        var pw2 = targetParent[tb] ? desiredFor(targetParent[tb]) : new THREE.Quaternion();
+        var local = pw2.clone().invert().multiply(dw).normalize();
+        var arr = trackVals[tb];
+        if (arr.length >= 4) {
+          var dot = local.x*arr[arr.length-4] + local.y*arr[arr.length-3] +
+                    local.z*arr[arr.length-2] + local.w*arr[arr.length-1];
+          if (dot < 0) { local.x*=-1; local.y*=-1; local.z*=-1; local.w*=-1; }
+        }
+        arr.push(local.x, local.y, local.z, local.w);
+      }
+      if (srcHips !== undefined && hipsWorldRest) {
+        var delta = world[srcHips].pos.clone().sub(restWorld[srcHips].pos)
+          .applyQuaternion(axisC).multiplyScalar(hipsScale);
+        var want = hipsWorldRest.clone().add(delta);
+        var lh = want.sub(hipsParentWorldPos)
+          .applyQuaternion(hipsParentWorldQuat.clone().invert());
+        hipsVals.push(lh.x, lh.y, lh.z);
+      }
+    }
+    var tracks = [];
+    for (var tn2 in trackVals)
+      tracks.push(new THREE.QuaternionKeyframeTrack(tn2 + '.quaternion',
+                                                    Array.prototype.slice.call(times),
+                                                    trackVals[tn2]));
+    if (hipsVals.length)
+      tracks.push(new THREE.VectorKeyframeTrack(targetHuman.hips + '.position',
+                                                Array.prototype.slice.call(times), hipsVals));
+    notify('nyx3d-retarget:' + name + ':' + Object.keys(mapped).length + ' bones');
+    return new THREE.AnimationClip(name, clip.duration, tracks);
+  }
+
   // Register a parsed clip under `name`, validating that its tracks bind
   // to bones the model actually has (bind-by-name only; a clip for another
   // rig would otherwise play as a silent T-pose).
@@ -598,7 +818,19 @@
           return;
         }
         clips.forEach(function (clip, idx) {
-          registerClip(idx === 0 ? name : clip.name, clip);
+          var cname = idx === 0 ? name : clip.name;
+          var bound = 0;
+          clip.tracks.forEach(function (tr) {
+            if (modelBoneNames[tr.name.substring(0, tr.name.lastIndexOf('.'))]) bound++;
+          });
+          if (clip.tracks.length && bound < clip.tracks.length * 0.5) {
+            var rt = null;
+            try { rt = retargetClipGLB(cname, buf, clip); } catch (e) {
+              notify('nyx3d-warn:retarget ' + cname + ' ' + e.message);
+            }
+            if (rt) { registerClip(cname, rt); return; }
+          }
+          registerClip(cname, clip);
         });
       }, function (err) {
         delete loadingClips[name];
@@ -676,7 +908,7 @@
       if (!o.isBone) return;
       modelBoneNames[o.name] = 1;
       if (/hips|pelvis/i.test(o.name) && !hipsBone) hipsBone = o;
-      if (/^eye_[lr]$/i.test(o.name))
+      if (/^eye_?[lr]$/i.test(o.name) || /^eye(left|right)$/i.test(o.name))
         eyeBones.push({ bone: o, rest: o.quaternion.clone() });
       if (/hair|bust|breast|skirt|ponytail|twintail|tail|ribbon/i.test(o.name))
         springs.push({ bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
@@ -730,6 +962,25 @@
         }
       });
     } catch (e) { dbg('humanoid map failed: ' + e.message); }
+    // Custom GLB without a VRM humanoid extension: alias-map bone names,
+    // and make sure every bone has rest-world data for clip retargeting.
+    buildHumanoidAlias();
+    model.updateMatrixWorld(true);
+    model.traverse(function (o) {
+      if (!o.isBone) return;
+      if (o.parent && o.parent.isBone && !targetParent[o.name])
+        targetParent[o.name] = o.parent.name;
+      if (!targetRestW[o.name])
+        targetRestW[o.name] = o.getWorldQuaternion(new THREE.Quaternion());
+      if (targetHuman.hips && o.name === targetHuman.hips && !hipsWorldRest) {
+        hipsRest = o.position.clone();
+        hipsWorldRest = o.getWorldPosition(new THREE.Vector3());
+        if (o.parent) {
+          hipsParentWorldPos = o.parent.getWorldPosition(new THREE.Vector3());
+          hipsParentWorldQuat = o.parent.getWorldQuaternion(new THREE.Quaternion());
+        }
+      }
+    });
     mixer = new THREE.AnimationMixer(model);
     (gltf.animations || []).forEach(function (clip) {
       actions[clip.name] = mixer.clipAction(clip);
@@ -1002,6 +1253,8 @@
       '<span class="st">open</span></div>';
     html += '<div class="row" data-kind="reset" data-name="reset">Reset camera + pose' +
       '<span class="st">reset</span></div>';
+    html += '<div class="hint">Custom model: on a PC browser open ' +
+      'http://&lt;xbox-ip&gt;:11434/api/nyx/model/upload and upload a rigged .glb</div>';
     html += '<div class="hint">D-pad / stick: move &middot; left/right: section &middot; A: select &middot; B: close</div>';
     panelEl.innerHTML = html;
     var rows = panelEl.getElementsByClassName('row');
