@@ -251,8 +251,8 @@
        DeploymentContent is load-bearing: bare <Content> items in this C++
        project are NOT copied into the MSIX (verified in the signed
        1.15.9.18 package: Assets/nyx.png shipped, nyx3d.html/three.min.js/
-       GLTFLoader.js/nyx-model.glb did not), so every WebView route --
-       stream resolver, ms-appdata staging, ms-appx-web -- failed on console
+       GLTFLoader.js/nyx-model.glb did not), so every WebView route
+       (stream resolver, ms-appdata staging, ms-appx-web) failed on console
        with WebErrorStatus 18 (UnexpectedStatusCode). Same pattern as the
        bundled models below; scripts/check_nyx_renderer_payload.py guards it
        in CI. -->
