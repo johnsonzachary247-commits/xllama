@@ -172,7 +172,8 @@
   function metaFor(name) {
     if (clipMeta[name]) return clipMeta[name];
     var e = catalogById[name];
-    if (e) return { loop: !!e.loop, kind: e.kind, category: e.category };
+    if (e) return { loop: !!e.loop, kind: e.kind, category: e.category,
+                    intensity: e.intensity || 0 };
     return { loop: !!LOOP[name] || /loop/i.test(name), kind: 'animation',
              category: 'local' };
   }

@@ -318,7 +318,8 @@ struct NyxRendererResolver
         // Bundled animation library: animations/<id>.glb + catalog.json,
         // lazy-fetched by the renderer relative to nyx3d.html. The id must
         // be a catalog clip, so no other package path resolves here.
-        const bool in_animations = path.find(L"/animations/") != std::wstring::npos;
+        const bool in_animations =
+            path.find(L"/animations/") != std::wstring::npos || path.rfind(L"animations/", 0) == 0;
         if (in_animations && (name == "catalog.json" ||
                               (name.size() > 4 && name.compare(name.size() - 4, 4, ".glb") == 0 &&
                                ::xllama::nyx_bundled_clip(name.substr(0, name.size() - 4))))) {
