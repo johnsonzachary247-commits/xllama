@@ -321,16 +321,20 @@ struct NyxRendererResolver
 // (override-first) into LocalFolder\nyx-stage so the WebView can load
 // ms-appdata:///local/nyx-stage/nyx3d.html with same-origin relative
 // script/GLB references, no resolver involved.
-bool StageNyxRendererForAppData() {
+bool StageNyxRendererForAppData(std::string& detail) {
     std::error_code ec;
     const auto dir = NyxLocalRoot() / L"nyx-stage";
     std::filesystem::create_directories(dir, ec);
     bool ok = true;
+    detail.clear();
     for (const char* name : {"nyx3d.html", "three.min.js", "GLTFLoader.js", "nyx-model.glb"}) {
         bool override_ok = false;
         std::vector<std::uint8_t> bytes;
         if (!ReadWholeFile(NyxRendererFilePath(name, override_ok), bytes)) {
             ok = false;
+            if (!detail.empty())
+                detail += ",";
+            detail += std::string("unreadable:") + name;
             continue;
         }
         std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
@@ -500,7 +504,30 @@ void MainPageController::WriteNyxRendererState(std::string const& state) {
     std::ofstream out(NyxLocalRoot() / std::string(::xllama::kNyxRendererStateFile),
                       std::ios::binary | std::ios::trunc);
     if (out)
-        out << state.substr(0, 512) << "\n";
+        out << state.substr(0, 1024) << "\n";
+}
+
+// Preflight: are the four stage files actually readable (override-first)?
+// 1.15.9.18 shipped without them in the MSIX (bare <Content> items are not
+// deployed by this project), so all three navigation routes failed with
+// WebErrorStatus 18 and nothing said why. Report name=size (or MISSING) in
+// renderer.state before navigating, so one install is decisive.
+static std::string NyxRendererPreflight() {
+    std::string out;
+    for (const char* name : {"nyx3d.html", "three.min.js", "GLTFLoader.js", "nyx-model.glb"}) {
+        bool override_ok = false;
+        const auto file = NyxRendererFilePath(name, override_ok);
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(file, ec);
+        if (!out.empty())
+            out += " ";
+        out += name;
+        out += "=";
+        out += ec ? "MISSING" : std::to_string(size);
+        if (override_ok)
+            out += "(override)";
+    }
+    return out;
 }
 
 // (Re)load the 3D stage through the stream resolver. Called on Nyx entry
@@ -512,9 +539,10 @@ void MainPageController::NavigateNyxRenderer() {
         return;
     m_nyx3d_ready = false;
     m_nyx_nav_attempt = 0;
+    m_nyx_nav_history.clear();
     m_nyx_renderer_marker_seen = ReadNyxRendererMarker();
     m_nyxWebView.Visibility(Visibility::Visible);
-    WriteNyxRendererState("loading");
+    WriteNyxRendererState("loading preflight " + NyxRendererPreflight());
     if (m_nyxStatus)
         m_nyxStatus.Text(L"3D loading...");
     try {
@@ -864,10 +892,15 @@ void MainPageController::WireNyxButtons() {
                      std::to_string(s->m_nyx_nav_attempt) + " " + detail + "\n")
                         .c_str());
                 s->m_nyx3d_ready = false;
+                if (!s->m_nyx_nav_history.empty())
+                    s->m_nyx_nav_history += " | ";
+                s->m_nyx_nav_history +=
+                    "attempt" + std::to_string(s->m_nyx_nav_attempt) + " " + detail;
                 // Fallback chain, each route independent: stream resolver ->
                 // ms-appdata staged copy -> ms-appx-web baked page. Only the
                 // final failure collapses to the picture, with the detail.
-                if (s->m_nyx_nav_attempt == 0 && StageNyxRendererForAppData()) {
+                std::string stage_detail;
+                if (s->m_nyx_nav_attempt == 0 && StageNyxRendererForAppData(stage_detail)) {
                     s->m_nyx_nav_attempt = 1;
                     s->WriteNyxRendererState("loading:appdata after " + detail);
                     if (s->m_nyxStatus)
@@ -877,9 +910,12 @@ void MainPageController::WireNyxButtons() {
                         L"ms-appdata:///local/nyx-stage/nyx3d.html"));
                     return;
                 }
+                if (!stage_detail.empty())
+                    s->m_nyx_nav_history += " | appdata-stage " + stage_detail;
                 if (s->m_nyx_nav_attempt <= 1) {
                     s->m_nyx_nav_attempt = 2;
-                    s->WriteNyxRendererState("loading:appx-web after " + detail);
+                    s->WriteNyxRendererState("loading:appx-web after " + s->m_nyx_nav_history +
+                                             " preflight " + NyxRendererPreflight());
                     if (s->m_nyxStatus)
                         s->m_nyxStatus.Text(L"3D loading (appx-web)...");
                     s->m_nyxWebView.Visibility(Visibility::Visible);
@@ -887,7 +923,8 @@ void MainPageController::WireNyxButtons() {
                         L"ms-appx-web:///Assets/nyx3d.html"));
                     return;
                 }
-                s->WriteNyxRendererState("navigation-failed:" + detail);
+                s->WriteNyxRendererState("navigation-failed:" + s->m_nyx_nav_history +
+                                         " preflight " + NyxRendererPreflight());
                 if (s->m_nyxStatus)
                     s->m_nyxStatus.Text(winrt::hstring(
                         (L"3D error: navigation failed " +

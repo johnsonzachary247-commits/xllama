@@ -247,14 +247,36 @@
     <Image Include="Assets\*.png" />
   </ItemGroup>
 
-  <!-- Nyx 3D renderer: legacy WebView page + three r128 + baked-clip GLB.
-       Content (not None) so ms-appx-web can serve them to the WebView. -->
+  <!-- Nyx/Roxy 3D renderer: legacy WebView page + three r128 + baked-clip GLB.
+       DeploymentContent is load-bearing: bare <Content> items in this C++
+       project are NOT copied into the MSIX (verified in the signed
+       1.15.9.18 package: Assets/nyx.png shipped, nyx3d.html/three.min.js/
+       GLTFLoader.js/nyx-model.glb did not), so every WebView route --
+       stream resolver, ms-appdata staging, ms-appx-web -- failed on console
+       with WebErrorStatus 18 (UnexpectedStatusCode). Same pattern as the
+       bundled models below; scripts/check_nyx_renderer_payload.py guards it
+       in CI. -->
   <ItemGroup>
-    <Content Include="Assets\nyx3d.html" />
-    <Content Include="Assets\three.min.js" />
-    <Content Include="Assets\GLTFLoader.js" />
-    <Content Include="Assets\nyx-model.glb" />
-    <Content Include="Assets\three-LICENSE.txt" />
+    <None Include="Assets\nyx3d.html">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\nyx3d.html</TargetPath>
+    </None>
+    <None Include="Assets\three.min.js">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\three.min.js</TargetPath>
+    </None>
+    <None Include="Assets\GLTFLoader.js">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\GLTFLoader.js</TargetPath>
+    </None>
+    <None Include="Assets\nyx-model.glb">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\nyx-model.glb</TargetPath>
+    </None>
+    <None Include="Assets\three-LICENSE.txt">
+      <DeploymentContent>true</DeploymentContent>
+      <TargetPath>Assets\three-LICENSE.txt</TargetPath>
+    </None>
   </ItemGroup>
 
   <!-- =====================================================================
