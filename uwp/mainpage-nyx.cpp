@@ -138,7 +138,7 @@ std::string LoadNyxMemory() {
 void AppendNyxMemory(std::string const& user, std::string const& reply) {
     std::ofstream out(NyxMemoryPath(), std::ios::binary | std::ios::app);
     if (out)
-        out << "Zach: " << user.substr(0, 220) << \nRoxy: " << reply.substr(0, 220) << "\n";
+        out << "Zach: " << user.substr(0, 220) << "\nRoxy: " << reply.substr(0, 220) << "\n";
 }
 std::string ParseEmotion(std::string const& text) {
     static const char* tags[] = {"happy",    "shy",         "excited", "relaxed",
