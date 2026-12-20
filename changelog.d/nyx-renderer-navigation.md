@@ -1,0 +1,1 @@
+- Nyx 3D stage navigation: in-memory stream resolver (no StorageFile path open) with ms-appdata and ms-appx-web fallbacks; navigation errors now show WebErrorStatus and URI.

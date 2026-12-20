@@ -362,6 +362,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
     winrt::Windows::Web::IUriToStreamResolver m_nyxResolver{nullptr};
     bool m_nyx3d_ready{false};
+    int m_nyx_nav_attempt{0}; // 0 resolver, 1 ms-appdata, 2 ms-appx-web
     std::string m_nyx_renderer_marker_seen;
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxMouthTimer{nullptr};
     winrt::Windows::UI::Xaml::DispatcherTimer m_nyxReloadTimer{nullptr};

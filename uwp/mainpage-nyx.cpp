@@ -234,13 +234,62 @@ std::string ReadNyxRendererMarker() {
     return ss.str();
 }
 
+// Stage file on disk, LocalState override first, baked Assets fallback.
+std::filesystem::path NyxRendererFilePath(std::string const& name, bool& override_ok) {
+    const auto cap = ::xllama::nyx_renderer_file_cap(name);
+    std::error_code ec;
+    std::filesystem::path file = NyxLocalRoot() / std::string(::xllama::kNyxRendererDir) / name;
+    override_ok = cap && std::filesystem::is_regular_file(file, ec) &&
+                  std::filesystem::file_size(file, ec) > 0 && !ec &&
+                  std::filesystem::file_size(file, ec) <= *cap;
+    if (!override_ok) {
+        auto installed =
+            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation().Path();
+        file = std::filesystem::path(std::wstring(installed.c_str())) / L"Assets" / name;
+    }
+    return file;
+}
+
+bool ReadWholeFile(std::filesystem::path const& file, std::vector<std::uint8_t>& bytes) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in)
+        return false;
+    const auto size = in.tellg();
+    if (size <= 0)
+        return false;
+    bytes.resize(static_cast<std::size_t>(size));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(bytes.data()), size);
+    return static_cast<bool>(in);
+}
+
+const wchar_t* NyxRendererContentType(std::string const& name) {
+    if (name.size() > 5 && name.substr(name.size() - 5) == ".html")
+        return L"text/html";
+    if (name.size() > 3 && name.substr(name.size() - 3) == ".js")
+        return L"text/javascript";
+    return L"application/octet-stream"; // .glb
+}
+
 // Serves the 3D stage files to the legacy WebView. Every resource the page
 // references (html, three.min.js, GLTFLoader.js, nyx-model.glb — script
 // tags and the GLB XMLHttpRequest alike) comes through here instead of
-// ms-appx-web, whose XHR-to-package-file path is the prime suspect for the
-// 1.15.7 picture fallback. A LocalState\nyx-renderer override (LAN patch
-// route) shadows the baked Assets file of the same name; only the four
-// allowlisted names resolve, anything else gets no stream.
+// ms-appx-web, whose XHR-to-package-file path was the prime suspect for
+// the 1.15.7 picture fallback. A LocalState\nyx-renderer override (LAN
+// patch route) shadows the baked Assets file of the same name; only the
+// four allowlisted names resolve, anything else gets no stream.
+//
+// 1.15.8.14 failed navigation on console with this resolver returning
+// StorageFile streams opened via GetFileFromPathAsync on the install
+// location path — path-based StorageFile access outside app data is
+// broker-denied in AppContainer, so the open threw, the resolver returned
+// null, and navigation failed before the page loaded (Microsoft's sample
+// uses GetFileFromApplicationUriAsync, never a raw install path). The
+// resolver is agile by default in C++/WinRT, so threading was not it.
+// Now: read the bytes synchronously with the CRT (install-dir reads work,
+// the app loads its own assets that way) and hand back an in-memory
+// stream with an explicit content type. No co_await, so no apartment
+// capture/resume on the WebView's thread either.
 struct NyxRendererResolver
     : winrt::implements<NyxRendererResolver, winrt::Windows::Web::IUriToStreamResolver> {
     winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::Storage::Streams::IInputStream>
@@ -249,35 +298,57 @@ struct NyxRendererResolver
         const std::size_t slash = path.find_last_of(L'/');
         const std::wstring wname = slash == std::wstring::npos ? path : path.substr(slash + 1);
         const std::string name = ::xllama::wstring_to_utf8(wname);
-        const auto cap = ::xllama::nyx_renderer_file_cap(name);
-        if (!cap) {
+        if (!::xllama::nyx_renderer_file_cap(name)) {
             ::xllama::log_output(("[xllama] nyx3d: resolver refused '" + name + "'\n").c_str());
             co_return nullptr;
         }
-        std::error_code ec;
-        std::filesystem::path file = NyxLocalRoot() / std::string(::xllama::kNyxRendererDir) / name;
-        const bool override_ok = std::filesystem::is_regular_file(file, ec) &&
-                                 std::filesystem::file_size(file, ec) > 0 && !ec &&
-                                 std::filesystem::file_size(file, ec) <= *cap;
-        if (!override_ok) {
-            auto installed =
-                winrt::Windows::ApplicationModel::Package::Current().InstalledLocation().Path();
-            file = std::filesystem::path(std::wstring(installed.c_str())) / L"Assets" / name;
-        }
-        ::xllama::log_output(
-            ("[xllama] nyx3d: serve " + name + (override_ok ? " (override)" : " (baked)") + "\n")
-                .c_str());
-        try {
-            auto storage_file = co_await winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(
-                winrt::hstring(file.wstring().c_str()));
-            co_return co_await storage_file.OpenReadAsync();
-        } catch (...) {
+        bool override_ok = false;
+        const auto file = NyxRendererFilePath(name, override_ok);
+        std::vector<std::uint8_t> bytes;
+        if (!ReadWholeFile(file, bytes)) {
             ::xllama::log_output(
-                ("[xllama] nyx3d: resolver could not open " + name + "\n").c_str());
+                ("[xllama] nyx3d: resolver could not read " + name + "\n").c_str());
             co_return nullptr;
         }
+        ::xllama::log_output(
+            ("[xllama] nyx3d: serve " + name + (override_ok ? " (override)" : " (baked)") + " " +
+             std::to_string(bytes.size()) + " bytes\n")
+                .c_str());
+        using namespace winrt::Windows::Storage::Streams;
+        InMemoryRandomAccessStream stream;
+        stream.ContentType(NyxRendererContentType(name));
+        DataWriter writer(stream);
+        writer.WriteBytes(bytes);
+        writer.StoreAsync().get();
+        writer.DetachStream();
+        stream.Seek(0);
+        co_return stream;
     }
 };
+
+// Fallback staging for ms-appdata navigation: copy the four stage files
+// (override-first) into LocalFolder\nyx-stage so the WebView can load
+// ms-appdata:///local/nyx-stage/nyx3d.html with same-origin relative
+// script/GLB references, no resolver involved.
+bool StageNyxRendererForAppData() {
+    std::error_code ec;
+    const auto dir = NyxLocalRoot() / L"nyx-stage";
+    std::filesystem::create_directories(dir, ec);
+    bool ok = true;
+    for (const char* name : {"nyx3d.html", "three.min.js", "GLTFLoader.js", "nyx-model.glb"}) {
+        bool override_ok = false;
+        std::vector<std::uint8_t> bytes;
+        if (!ReadWholeFile(NyxRendererFilePath(name, override_ok), bytes)) {
+            ok = false;
+            continue;
+        }
+        std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+        ok = ok && static_cast<bool>(out);
+    }
+    return ok;
+}
 
 } // namespace
 
@@ -449,6 +520,7 @@ void MainPageController::NavigateNyxRenderer() {
     if (!m_nyxWebView)
         return;
     m_nyx3d_ready = false;
+    m_nyx_nav_attempt = 0;
     m_nyx_renderer_marker_seen = ReadNyxRendererMarker();
     m_nyxWebView.Visibility(Visibility::Visible);
     WriteNyxRendererState("loading");
@@ -785,15 +857,50 @@ void MainPageController::WireNyxButtons() {
             });
         m_nyxWebView.NavigationFailed(
             [weak](IInspectable const&,
-                   winrt::Windows::UI::Xaml::Controls::WebViewNavigationFailedEventArgs const&) {
-                if (auto s = weak.lock()) {
-                    ::xllama::log_output("[xllama] nyx3d: navigation failed, picture fallback\n");
-                    s->m_nyx3d_ready = false;
-                    s->WriteNyxRendererState("navigation-failed");
+                   winrt::Windows::UI::Xaml::Controls::WebViewNavigationFailedEventArgs const&
+                       args) {
+                auto s = weak.lock();
+                if (!s)
+                    return;
+                const std::string detail =
+                    "status=" + std::to_string(static_cast<int>(args.WebErrorStatus())) + " uri=" +
+                    (args.Uri() ? ::xllama::wstring_to_utf8(std::wstring(args.Uri().ToString().c_str()))
+                                : std::string("(none)"));
+                ::xllama::log_output(
+                    ("[xllama] nyx3d: navigation failed attempt " +
+                     std::to_string(s->m_nyx_nav_attempt) + " " + detail + "\n")
+                        .c_str());
+                s->m_nyx3d_ready = false;
+                // Fallback chain, each route independent: stream resolver ->
+                // ms-appdata staged copy -> ms-appx-web baked page. Only the
+                // final failure collapses to the picture, with the detail.
+                if (s->m_nyx_nav_attempt == 0 && StageNyxRendererForAppData()) {
+                    s->m_nyx_nav_attempt = 1;
+                    s->WriteNyxRendererState("loading:appdata after " + detail);
                     if (s->m_nyxStatus)
-                        s->m_nyxStatus.Text(L"3D error: navigation failed (picture shown)");
-                    s->m_nyxWebView.Visibility(Visibility::Collapsed);
+                        s->m_nyxStatus.Text(L"3D loading (appdata)...");
+                    s->m_nyxWebView.Visibility(Visibility::Visible);
+                    s->m_nyxWebView.Navigate(winrt::Windows::Foundation::Uri(
+                        L"ms-appdata:///local/nyx-stage/nyx3d.html"));
+                    return;
                 }
+                if (s->m_nyx_nav_attempt <= 1) {
+                    s->m_nyx_nav_attempt = 2;
+                    s->WriteNyxRendererState("loading:appx-web after " + detail);
+                    if (s->m_nyxStatus)
+                        s->m_nyxStatus.Text(L"3D loading (appx-web)...");
+                    s->m_nyxWebView.Visibility(Visibility::Visible);
+                    s->m_nyxWebView.Navigate(winrt::Windows::Foundation::Uri(
+                        L"ms-appx-web:///Assets/nyx3d.html"));
+                    return;
+                }
+                s->WriteNyxRendererState("navigation-failed:" + detail);
+                if (s->m_nyxStatus)
+                    s->m_nyxStatus.Text(winrt::hstring(
+                        (L"3D error: navigation failed " +
+                         ::xllama::utf8_to_wstring(detail) + L" (picture shown)")
+                            .c_str()));
+                s->m_nyxWebView.Visibility(Visibility::Collapsed);
             });
     }
     m_nyxBackButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
