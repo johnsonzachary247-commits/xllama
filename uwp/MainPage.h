@@ -358,6 +358,12 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_nyxSendButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxTalkButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_nyxOutfitButton{nullptr};
+    // Native companion chrome (header camera tabs + right rail + panel):
+    // always present/controller-reachable, even if the renderer page fails.
+    std::vector<winrt::Windows::UI::Xaml::Controls::Button> m_nyxCamButtons;
+    std::vector<winrt::Windows::UI::Xaml::Controls::Button> m_nyxRailButtons;
+    winrt::Windows::UI::Xaml::Controls::StackPanel m_nyxPanel{nullptr};
+    std::string m_nyx_camera{"FREE"};
     winrt::Windows::UI::Xaml::Controls::Image m_nyxAvatar{nullptr};
     winrt::Windows::UI::Xaml::Controls::WebView m_nyxWebView{nullptr};
     winrt::Windows::Web::IUriToStreamResolver m_nyxResolver{nullptr};

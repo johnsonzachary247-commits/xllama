@@ -1,2 +1,3 @@
 - Nyx 3D stage navigation: in-memory stream resolver (no StorageFile path open) with ms-appdata and ms-appx-web fallbacks; navigation errors now show WebErrorStatus and URI.
 - Roxy 3D stage actually ships now: the renderer page, three.js, GLTFLoader and model were missing from the 1.15.9 MSIX (undeployed project items), so all navigation routes failed; packaging fixed, CI verifies the payload, and renderer state reports a file preflight plus every route tried.
+- Roxy companion chrome is native now: Roxy title, FREE/INTIMATE/NEAR/ROOM camera tabs, right rail (Panel/Outfit/Animations/Colors/Reset) and toggleable panel are XAML controls, visible and controller-reachable even if the 3D page fails; camera choice applies when 3D is ready.

@@ -357,6 +357,8 @@ void MainPageController::BuildNyxOverlay() {
     // Same TV-safe inset as the chat grid.
     m_nyxOverlay.Margin(ThicknessHelper::FromLengths(48, 27, 48, 27));
 
+    RowDefinition header_row;
+    header_row.Height(GridLengthHelper::Auto());
     RowDefinition image_row;
     image_row.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     RowDefinition caption_row;
@@ -365,6 +367,7 @@ void MainPageController::BuildNyxOverlay() {
     status_row.Height(GridLengthHelper::Auto());
     RowDefinition input_row;
     input_row.Height(GridLengthHelper::Auto());
+    m_nyxOverlay.RowDefinitions().Append(header_row);
     m_nyxOverlay.RowDefinitions().Append(image_row);
     m_nyxOverlay.RowDefinitions().Append(caption_row);
     m_nyxOverlay.RowDefinitions().Append(status_row);
@@ -388,14 +391,91 @@ void MainPageController::BuildNyxOverlay() {
     // WebView is airspace (always on top), so the portrait sits behind it.
     // Content comes through NyxRendererResolver (override-first); failures
     // stay visible with their error text instead of silently collapsing.
+    // Native header: Roxy title + camera tabs. These live in XAML, not the
+    // renderer page, so they are visible and controller-reachable even in
+    // picture fallback (the page never loaded on 1.15.9.18).
+    Grid header;
+    Grid::SetRow(header, 0);
+    header.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+    ColumnDefinition title_col;
+    title_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    header.ColumnDefinitions().Append(title_col);
+    for (int i = 0; i < 4; ++i) {
+        ColumnDefinition cam_col;
+        cam_col.Width(GridLengthHelper::Auto());
+        header.ColumnDefinitions().Append(cam_col);
+    }
+    auto title = TextBlock();
+    title.Text(L"Roxy");
+    title.FontSize(28);
+    title.Foreground(SolidColorBrush({255, 230, 224, 240}));
+    title.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(title, 0);
+    header.Children().Append(title);
+    m_nyxCamButtons.clear();
+    int cam_index = 0;
+    for (const wchar_t* name : {L"FREE", L"INTIMATE", L"NEAR", L"ROOM"}) {
+        auto cam = Button();
+        cam.Content(make_icon_label(0xE714, name));
+        cam.MinWidth(110);
+        cam.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
+        Grid::SetColumn(cam, ++cam_index);
+        header.Children().Append(cam);
+        m_nyxCamButtons.push_back(cam);
+    }
+    m_nyxOverlay.Children().Append(header);
+
     Grid stage;
-    Grid::SetRow(stage, 0);
+    Grid::SetRow(stage, 1);
+    ColumnDefinition stage_col;
+    stage_col.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    ColumnDefinition rail_col;
+    rail_col.Width(GridLengthHelper::Auto());
+    stage.ColumnDefinitions().Append(stage_col);
+    stage.ColumnDefinitions().Append(rail_col);
+    Grid::SetColumn(avatar, 0);
     stage.Children().Append(avatar);
     m_nyxWebView = winrt::Windows::UI::Xaml::Controls::WebView();
     m_nyxWebView.DefaultBackgroundColor({255, 18, 10, 32});
     m_nyxWebView.HorizontalAlignment(HorizontalAlignment::Stretch);
     m_nyxWebView.VerticalAlignment(VerticalAlignment::Stretch);
+    Grid::SetColumn(m_nyxWebView, 0);
     stage.Children().Append(m_nyxWebView);
+
+    // Native right rail + toggleable panel, mirroring the PC companion.
+    // Airspace note: the WebView covers only column 0, so the rail/panel
+    // in column 1 stay visible and focusable in every renderer state.
+    auto rail = StackPanel();
+    rail.Orientation(Orientation::Vertical);
+    rail.VerticalAlignment(VerticalAlignment::Center);
+    rail.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
+    m_nyxRailButtons.clear();
+    for (const wchar_t* name : {L"Panel", L"Outfit", L"Animations", L"Colors", L"Reset"}) {
+        auto b = Button();
+        b.Content(make_icon_label(0xE700, name));
+        b.MinWidth(150);
+        b.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+        rail.Children().Append(b);
+        m_nyxRailButtons.push_back(b);
+    }
+    m_nyxPanel = StackPanel();
+    m_nyxPanel.Orientation(Orientation::Vertical);
+    m_nyxPanel.Visibility(Visibility::Collapsed);
+    m_nyxPanel.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
+    auto panel_title = TextBlock();
+    panel_title.Text(L"Roxy panel");
+    panel_title.FontSize(20);
+    panel_title.Foreground(SolidColorBrush({255, 230, 224, 240}));
+    m_nyxPanel.Children().Append(panel_title);
+    auto panel_hint = TextBlock();
+    panel_hint.Text(L"Camera tabs up top. Outfit, animations, colors and reset in the rail. Talk below.");
+    panel_hint.TextWrapping(TextWrapping::Wrap);
+    panel_hint.MaxWidth(220);
+    panel_hint.Foreground(SolidColorBrush({255, 200, 190, 220}));
+    m_nyxPanel.Children().Append(panel_hint);
+    rail.Children().Append(m_nyxPanel);
+    Grid::SetColumn(rail, 1);
+    stage.Children().Append(rail);
     m_nyxOverlay.Children().Append(stage);
 
     m_nyxCaption = TextBlock();
@@ -406,7 +486,7 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxCaption.Margin(ThicknessHelper::FromLengths(0, 16, 0, 4));
     m_nyxCaption.Foreground(SolidColorBrush({255, 230, 224, 240}));
     m_nyxCaption.Text(L"Roxy is here.");
-    Grid::SetRow(m_nyxCaption, 1);
+    Grid::SetRow(m_nyxCaption, 2);
     m_nyxOverlay.Children().Append(m_nyxCaption);
 
     m_nyxStatus = TextBlock();
@@ -415,11 +495,11 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxStatus.Foreground(SolidColorBrush({255, 255, 79, 163}));
     m_nyxStatus.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
     m_nyxStatus.Text(L"mood: relaxed \u00b7 anim: idle");
-    Grid::SetRow(m_nyxStatus, 2);
+    Grid::SetRow(m_nyxStatus, 3);
     m_nyxOverlay.Children().Append(m_nyxStatus);
 
     Grid input_grid;
-    Grid::SetRow(input_grid, 3);
+    Grid::SetRow(input_grid, 4);
     ColumnDefinition back_col;
     back_col.Width(GridLengthHelper::Auto());
     ColumnDefinition voice_col;
@@ -850,6 +930,7 @@ void MainPageController::WireNyxButtons() {
                             s->Nyx3dScript(L"nyxOutfit", ::xllama::utf8_to_wstring(ss.str()));
                     }
                     s->Nyx3dScript(L"nyxAnim", ::xllama::utf8_to_wstring(s->m_nyx_anim));
+                    s->Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(s->m_nyx_camera));
                 } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
                     std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt",
                                       std::ios::trunc);
@@ -932,6 +1013,54 @@ void MainPageController::WireNyxButtons() {
                             .c_str()));
                 s->m_nyxWebView.Visibility(Visibility::Collapsed);
             });
+    }
+    {
+        const char* cam_names[] = {"FREE", "INTIMATE", "NEAR", "ROOM"};
+        for (size_t i = 0; i < m_nyxCamButtons.size() && i < 4; ++i) {
+            std::string name = cam_names[i];
+            m_nyxCamButtons[i].Click(
+                [weak, name](IInspectable const&, RoutedEventArgs const&) {
+                    if (auto s = weak.lock()) {
+                        s->m_nyx_camera = name;
+                        s->Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(name));
+                        if (s->m_nyxStatus)
+                            s->m_nyxStatus.Text(winrt::hstring(
+                                (L"Roxy camera: " + ::xllama::utf8_to_wstring(name) +
+                                 (s->m_nyx3d_ready ? L"" : L" (applies when 3D is ready)"))
+                                    .c_str()));
+                    }
+                });
+        }
+        const wchar_t* rail_actions[] = {L"panel", L"outfit", L"animations", L"colors", L"reset"};
+        for (size_t i = 0; i < m_nyxRailButtons.size() && i < 5; ++i) {
+            std::wstring action = rail_actions[i];
+            m_nyxRailButtons[i].Click(
+                [weak, action](IInspectable const&, RoutedEventArgs const&) {
+                    if (auto s = weak.lock()) {
+                        if (action == L"panel") {
+                            bool show = s->m_nyxPanel.Visibility() != Visibility::Visible;
+                            s->m_nyxPanel.Visibility(show ? Visibility::Visible
+                                                           : Visibility::Collapsed);
+                            if (s->m_nyxStatus)
+                                s->m_nyxStatus.Text(show ? L"Roxy panel open."
+                                                         : L"Roxy panel closed.");
+                            return;
+                        }
+                        if (action == L"reset") {
+                            s->m_nyx_camera = "FREE";
+                            s->Nyx3dScript(L"nyxCamera", L"FREE");
+                            s->Nyx3dScript(L"nyxAnim", L"idle");
+                        } else {
+                            s->Nyx3dScript(L"nyxPanel", action);
+                        }
+                        if (s->m_nyxStatus)
+                            s->m_nyxStatus.Text(winrt::hstring(
+                                (L"Roxy " + action +
+                                 (s->m_nyx3d_ready ? L"." : L" (applies when 3D is ready)."))
+                                    .c_str()));
+                    }
+                });
+        }
     }
     m_nyxBackButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock())
