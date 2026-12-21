@@ -10,10 +10,13 @@
 
 #include "nyx-kokoro.h"
 
+#include "xllama/atomic_file.h"
 #include "xllama/nyx_animations.h"
 #include "xllama/nyx_hot_update.h"
+#include "xllama/nyx_model.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cwchar>
 #include <cwctype>
 #include <filesystem>
@@ -64,6 +67,76 @@ constexpr const char* kNyxSystemPrompt =
 // xllama/nyx_animations.h) plus LocalState\animations\*.vrma|*.glb extend
 // it at runtime; the brain prompt carries starter names + category words,
 // never hundreds of raw clip ids.
+// Avatar library (LocalState\nyx-models\*.glb, /api/nyx/models): the Y
+// panel lists bundled Nyx + stored models and switches live. Selecting
+// copies the file into the nyx-renderer override slot and bumps the patch
+// marker so the stage re-navigates with the new model.
+std::filesystem::path NyxLocalRoot() {
+    auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
+    return std::filesystem::path(std::wstring(folder.c_str()));
+}
+
+std::string NyxModelsJson() {
+    std::error_code ec;
+    std::string active = "bundled";
+    {
+        std::ifstream in(NyxLocalRoot() / L"nyx-renderer" / L"nyx-model-name.txt");
+        std::string name((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        while (!name.empty() && (name.back() == '\n' || name.back() == '\r'))
+            name.pop_back();
+        if (!name.empty() &&
+            std::filesystem::is_regular_file(NyxLocalRoot() / L"nyx-renderer" / L"nyx-model.glb",
+                                             ec))
+            active = name;
+    }
+    std::string out = "{\"active\":\"" + ::xllama::json_escape(active) +
+                      "\",\"models\":[{\"name\":\"bundled\",\"label\":\"Nyx (bundled)\"}";
+    const auto dir = NyxLocalRoot() / L"nyx-models";
+    if (std::filesystem::is_directory(dir, ec)) {
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            if (!e.is_regular_file(ec))
+                continue;
+            const std::string name = ::xllama::wstring_to_utf8(e.path().filename().wstring());
+            if (name.size() < 5 || name.compare(name.size() - 4, 4, ".glb") != 0)
+                continue;
+            out += ",{\"name\":\"" + ::xllama::json_escape(name) + "\",\"label\":\"" +
+                   ::xllama::json_escape(name.substr(0, name.size() - 4)) + "\"}";
+        }
+    }
+    return out + "]}";
+}
+
+bool NyxSelectLibraryModel(const std::string& name) {
+    std::error_code ec;
+    const auto slot_dir = NyxLocalRoot() / L"nyx-renderer";
+    std::filesystem::create_directories(slot_dir, ec);
+    if (name == "bundled") {
+        std::filesystem::remove(slot_dir / L"nyx-model.glb", ec);
+        std::filesystem::remove(slot_dir / L"nyx-model-name.txt", ec);
+    } else {
+        if (name.find_first_of("/\\") != std::string::npos || name.size() < 5 ||
+            name.compare(name.size() - 4, 4, ".glb") != 0)
+            return false;
+        const auto src = NyxLocalRoot() / L"nyx-models" / ::xllama::utf8_to_wstring(name);
+        std::ifstream in(src, std::ios::binary);
+        if (!in)
+            return false;
+        const std::string body((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        if (!::xllama::nyx_custom_model_error(body).empty())
+            return false;
+        if (!::xllama::replace_file_bytes(slot_dir / L"nyx-model.glb", body))
+            return false;
+        ::xllama::replace_file_bytes(slot_dir / L"nyx-model-name.txt", name);
+    }
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+    return ::xllama::replace_file_bytes(
+        slot_dir / std::string(::xllama::kNyxRendererMarkerFile),
+        ::xllama::nyx_reload_marker(ms, static_cast<unsigned>(ms & 0xffff)));
+}
+
 std::filesystem::path NyxAnimationsDir() {
     auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
     return std::filesystem::path(std::wstring(folder.c_str())) / L"animations";
@@ -1120,6 +1193,11 @@ void MainPageController::WireNyxButtons() {
                     s->OpenNyxPhone();
                 } else if (msg.rfind(L"nyx-clip-request:", 0) == 0) {
                     s->Nyx3dFeedBundledClipAsync(::xllama::wstring_to_utf8(msg.substr(17)));
+                } else if (msg == L"nyx-models-request") {
+                    s->Nyx3dScript(L"nyxModels", ::xllama::utf8_to_wstring(NyxModelsJson()));
+                } else if (msg.rfind(L"nyx-model-select:", 0) == 0) {
+                    if (NyxSelectLibraryModel(::xllama::wstring_to_utf8(msg.substr(17))))
+                        s->m_nyxCaption.Text(L"Switching model...");
                 } else if (msg == L"nyx-catalog-request") {
                     s->Nyx3dFeedCatalogAsync();
                 } else if (msg.rfind(L"nyx-anim:", 0) == 0) {

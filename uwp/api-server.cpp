@@ -226,8 +226,16 @@ HttpRequest read_request(StreamSocket const& socket) {
             return -1;
         }
         const uint32_t got = op.GetResults();
-        for (uint32_t i = 0; i < got; ++i)
-            data.push_back(static_cast<char>(reader.ReadByte()));
+        if (got > 0) {
+            // Bulk copy: ReadByte in a loop capped LAN uploads near
+            // 100 KiB/s, so a 92 MiB voice model could never land inside
+            // the body deadline (measured 2026-12-21).
+            const std::size_t at = data.size();
+            data.resize(at + got);
+            reader.ReadBytes(
+                winrt::array_view<uint8_t>(reinterpret_cast<uint8_t*>(data.data() + at),
+                                           reinterpret_cast<uint8_t*>(data.data() + at + got)));
+        }
         return got;
     };
     auto timed_out = [&req] {
@@ -261,6 +269,7 @@ HttpRequest read_request(StreamSocket const& socket) {
     const bool large_upload = head_route == ::xllama::ApiRoute::AnimationsUpload ||
                               head_route == ::xllama::ApiRoute::NyxRendererPut ||
                               head_route == ::xllama::ApiRoute::NyxModelPut ||
+                              head_route == ::xllama::ApiRoute::NyxModelsPut ||
                               head_route == ::xllama::ApiRoute::NyxVoicePut;
     if (head.content_length > ::xllama::kHttpMaxBody && !large_upload) {
         req.status = 413;
@@ -3248,6 +3257,12 @@ void handle_nyx_model_put(StreamSocket const& socket, const HttpRequest& req) {
     }
     ::xllama::replace_file_bytes(renderer_dir() / std::string(::xllama::kNyxCustomModelNameFile),
                                  name);
+    // Keep a library copy so the Y panel can switch back to it later.
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(local_root() / "nyx-models", ec);
+        ::xllama::replace_file_bytes(local_root() / "nyx-models" / name, req.body);
+    }
     ::xllama::log_output("[xllama] api: custom model " + name + " (" +
                          std::to_string(req.body.size()) + " bytes)\n");
     if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "custom model stored"))
@@ -3281,6 +3296,124 @@ void handle_nyx_model_delete(StreamSocket const& socket) {
 void handle_nyx_model_upload_page(StreamSocket const& socket) {
     write_raw_bytes(socket, ::xllama::http_response("200 OK", "text/html; charset=utf-8",
                                                     ::xllama::nyx_custom_model_upload_page()));
+}
+
+// Avatar library (/api/nyx/models): named .glb files in
+// LocalState\nyx-models\, switchable from the Y panel without a PC.
+// Selecting copies the stored file into the renderer override slot the
+// single-model route uses; "bundled" clears that slot back to baked Nyx.
+std::filesystem::path models_library_dir() { return local_root() / "nyx-models"; }
+
+std::string library_model_name(const HttpRequest& req) {
+    const std::optional<std::string> raw = ::xllama::nyx_animation_query_name(req.query);
+    std::string name = ::xllama::nyx_custom_model_name(raw ? *raw : "");
+    if (name.size() < 5 || name.compare(name.size() - 4, 4, ".glb") != 0)
+        return {};
+    return name;
+}
+
+void write_models_library(StreamSocket const& socket) {
+    const std::string active = custom_model_name_locked();
+    std::error_code ec;
+    std::string out = "{\"ok\":true,\"active\":\"" +
+                      ::xllama::json_escape(active.empty() ? "bundled" : active) +
+                      "\",\"models\":[{\"name\":\"bundled\",\"label\":\"Nyx (bundled)\","
+                      "\"bytes\":0,\"bundled\":true}";
+    if (std::filesystem::is_directory(models_library_dir(), ec)) {
+        for (const auto& e : std::filesystem::directory_iterator(models_library_dir(), ec)) {
+            if (!e.is_regular_file(ec))
+                continue;
+            const std::string name = e.path().filename().string();
+            if (name.size() < 5 || name.compare(name.size() - 4, 4, ".glb") != 0)
+                continue;
+            out += ",{\"name\":\"" + ::xllama::json_escape(name) + "\",\"label\":\"" +
+                   ::xllama::json_escape(name.substr(0, name.size() - 4)) + "\",\"bytes\":" +
+                   std::to_string(e.file_size(ec)) + ",\"bundled\":false}";
+        }
+    }
+    out += "]}";
+    write_response(socket, "200 OK", out);
+}
+
+void handle_nyx_models_get(StreamSocket const& socket) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    write_models_library(socket);
+}
+
+void handle_nyx_models_put(StreamSocket const& socket, const HttpRequest& req) {
+    const std::string name = library_model_name(req);
+    if (name.empty()) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("name must be a bare <file>.glb"));
+        return;
+    }
+    const std::string error = ::xllama::nyx_custom_model_error(req.body);
+    if (!error.empty()) {
+        write_response(socket, "400 Bad Request", ollama_error_json(error));
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::error_code ec;
+    std::filesystem::create_directories(models_library_dir(), ec);
+    if (!::xllama::replace_file_bytes(models_library_dir() / name, req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not store the library model"));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: library model " + name + " (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    write_models_library(socket);
+}
+
+void handle_nyx_models_select(StreamSocket const& socket, const HttpRequest& req) {
+    const std::optional<std::string> raw = ::xllama::nyx_animation_query_name(req.query);
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::error_code ec;
+    if (raw && *raw == "bundled") {
+        std::filesystem::remove(renderer_dir() / std::string(::xllama::kNyxCustomModelFile), ec);
+        std::filesystem::remove(renderer_dir() / std::string(::xllama::kNyxCustomModelNameFile),
+                                ec);
+    } else {
+        const std::string name = library_model_name(req);
+        const std::filesystem::path src = models_library_dir() / name;
+        if (name.empty() || !std::filesystem::is_regular_file(src, ec)) {
+            write_response(socket, "404 Not Found",
+                           ollama_error_json("no such library model; PUT it first"));
+            return;
+        }
+        std::ifstream in(src, std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        const std::string error = ::xllama::nyx_custom_model_error(body);
+        if (!error.empty()) {
+            write_response(socket, "400 Bad Request", ollama_error_json(error));
+            return;
+        }
+        if (!ensure_animations_dir(renderer_dir()) ||
+            !::xllama::replace_file_bytes(
+                renderer_dir() / std::string(::xllama::kNyxCustomModelFile), body)) {
+            write_response(socket, "500 Internal Server Error",
+                           ollama_error_json("could not activate the library model"));
+            return;
+        }
+        ::xllama::replace_file_bytes(renderer_dir() /
+                                         std::string(::xllama::kNyxCustomModelNameFile),
+                                     name);
+    }
+    if (!write_renderer_marker() || !touch_nyx_reload_or_500(socket, "model selected"))
+        return;
+    write_models_library(socket);
+}
+
+void handle_nyx_models_delete(StreamSocket const& socket, const HttpRequest& req) {
+    const std::string name = library_model_name(req);
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    std::error_code ec;
+    if (name.empty() || !std::filesystem::remove(models_library_dir() / name, ec)) {
+        write_response(socket, "404 Not Found", ollama_error_json("no such library model"));
+        return;
+    }
+    write_models_library(socket);
 }
 
 
@@ -4038,6 +4171,22 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxModelUpload) {
             handle_nyx_model_upload_page(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModels) {
+            handle_nyx_models_get(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelsPut) {
+            handle_nyx_models_put(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelsSelect) {
+            handle_nyx_models_select(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxModelsDelete) {
+            handle_nyx_models_delete(socket, req);
             return;
         }
         if (route == ::xllama::ApiRoute::NyxBrain) {

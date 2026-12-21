@@ -529,10 +529,10 @@ winrt::fire_and_forget MainPageController::ShowDictationSetup() {
 
     TextBlock intro;
     intro.TextWrapping(TextWrapping::Wrap);
-    intro.Text(L"Dictation writes what you say into the prompt box; it never sends it. Nothing "
-               L"is chosen for you: pick the language you will speak and a speech-to-text "
-               L"model to download. A larger model is more accurate and uses more memory "
-               L"while it transcribes. You can change both in Settings.");
+    intro.Text(L"Dictation writes what you say into the prompt box; it never sends it. "
+               L"Whisper base is bundled with the app (no download) and preselected with "
+               L"English. A larger model is more accurate, downloads once, and uses more "
+               L"memory while it transcribes. You can change both in Settings.");
     TextBlock modelHeader;
     modelHeader.Text(L"Speech-to-text model");
     auto choiceError = field_error_line();

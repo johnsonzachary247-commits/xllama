@@ -71,6 +71,10 @@ TEST_CASE("api route: every documented method and path reaches its handler") {
     CHECK(resolve_api_route("PUT", "/api/nyx/renderer") == ApiRoute::NyxRendererPut);
     CHECK(resolve_api_route("DELETE", "/api/nyx/renderer") == ApiRoute::NyxRendererDelete);
     CHECK(resolve_api_route("POST", "/api/nyx/renderer") == ApiRoute::NotFound);
+    CHECK(resolve_api_route("GET", "/api/nyx/models") == ApiRoute::NyxModels);
+    CHECK(resolve_api_route("PUT", "/api/nyx/models") == ApiRoute::NyxModelsPut);
+    CHECK(resolve_api_route("POST", "/api/nyx/models/select") == ApiRoute::NyxModelsSelect);
+    CHECK(resolve_api_route("DELETE", "/api/nyx/models") == ApiRoute::NyxModelsDelete);
     CHECK(resolve_api_route("GET", "/api/nyx") == ApiRoute::NotFound);
     CHECK(resolve_api_route("GET", "/api/nyx/status/") == ApiRoute::NotFound);
 }

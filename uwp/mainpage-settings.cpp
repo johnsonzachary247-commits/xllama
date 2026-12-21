@@ -104,8 +104,12 @@ void MainPageController::LoadSettings() {
         m_sampling = s.sampling;
         m_n_predict = s.n_predict;
         m_reasoning_budget = s.reasoning_budget;
-        m_dictation_language = s.dictation_language;
-        m_dictation_model = s.dictation_model;
+        // Empty saved values keep the bundled-Whisper defaults (MainPage.h);
+        // an unset dictation must not re-open the download setup dialog.
+        if (!s.dictation_language.empty())
+            m_dictation_language = s.dictation_language;
+        if (!s.dictation_model.empty())
+            m_dictation_model = s.dictation_model;
         m_dictation_device = s.dictation_device;
     }
 

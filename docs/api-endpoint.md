@@ -1753,7 +1753,14 @@ update-in-place and the stage hot-reloads it on the next poll.
 `GET /api/nyx/model` reports `{"custom":bool,"bytes":N,"name":"..."}`
 (also spliced into `/api/nyx/status` as `custom_model`), and
 `DELETE /api/nyx/model` removes the custom model and reverts to the
-built-in one. From a PC browser, `GET /api/nyx/model/upload` serves an
+built-in one. The avatar library keeps named models in
+`LocalState\nyx-models\`: `GET /api/nyx/models` lists bundled Nyx plus
+stored models and the active one, `PUT /api/nyx/models?name=<file.glb>`
+stores one (same validation; a single-model `PUT` also keeps a library
+copy), `POST /api/nyx/models/select?name=<file.glb|bundled>` switches
+live, and `DELETE /api/nyx/models?name=<file.glb>` drops a stored model.
+The Y panel's Models section switches between them in-app. From a PC
+browser, `GET /api/nyx/model/upload` serves an
 upload page with a file picker, progress bar and revert button (the
 server's own origin is allowed; a set LAN token is asked for once).
 The renderer retargets the bundled clip library onto the custom rig by

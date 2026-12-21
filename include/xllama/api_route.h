@@ -53,6 +53,10 @@ enum class ApiRoute {
     NyxModelPut,       // PUT /api/nyx/model?name=<file.glb>: replace Roxy's model
     NyxModelDelete,    // DELETE /api/nyx/model: back to the baked model
     NyxModelUpload,    // GET /api/nyx/model/upload: PC upload page (progress)
+    NyxModels,         // GET /api/nyx/models: avatar library (bundled + stored)
+    NyxModelsPut,      // PUT /api/nyx/models?name=<file.glb>: store in library
+    NyxModelsSelect,   // POST /api/nyx/models/select?name=<file.glb|bundled>
+    NyxModelsDelete,   // DELETE /api/nyx/models?name=<file.glb>: drop stored
     NyxBrain,          // GET /api/nyx/brain: LFM2 brain state (nyx_brain.h)
     NyxBrainChunk,     // PUT /api/nyx/brain/chunk?offset=N: append one chunk
     NyxBrainLicense,   // PUT /api/nyx/brain/license: catalogue LICENSE file
@@ -111,6 +115,10 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"PUT", "/api/nyx/model", ApiRoute::NyxModelPut},
     {"DELETE", "/api/nyx/model", ApiRoute::NyxModelDelete},
     {"GET", "/api/nyx/model/upload", ApiRoute::NyxModelUpload},
+    {"GET", "/api/nyx/models", ApiRoute::NyxModels},
+    {"PUT", "/api/nyx/models", ApiRoute::NyxModelsPut},
+    {"POST", "/api/nyx/models/select", ApiRoute::NyxModelsSelect},
+    {"DELETE", "/api/nyx/models", ApiRoute::NyxModelsDelete},
     {"GET", "/api/nyx/brain", ApiRoute::NyxBrain},
     {"PUT", "/api/nyx/brain/chunk", ApiRoute::NyxBrainChunk},
     {"PUT", "/api/nyx/brain/license", ApiRoute::NyxBrainLicense},

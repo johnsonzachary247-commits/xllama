@@ -460,12 +460,14 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Train on my feedback also takes samples sent over the LAN API (settings.json
     // train_on_lan_samples). Only Settings changes it; no LAN route does.
     bool m_train_lan_samples{false};
-    // GUI dictation settings (settings.json). No default language or model:
-    // empty until the setup dialog or Settings picks them. An empty device is
+    // GUI dictation settings (settings.json). Nyx fork: Whisper base ships
+    // in the MSIX (xllama.vcxproj DeploymentContent), so dictation defaults
+    // to English + the bundled model and never prompts a download; the
+    // setup dialog/Settings can still pick another. An empty device is
     // the system default microphone (mic_select.h). Kept in every build so a
     // save never drops them.
-    std::string m_dictation_language;
-    std::string m_dictation_model;
+    std::string m_dictation_language{"en"};
+    std::string m_dictation_model{"whisper-base-cpu-fp32"};
     std::string m_dictation_device;
     uint32_t m_diffuse_seed{0};      // persisted UI value; 0 = choose a random seed
     uint32_t m_last_diffuse_seed{0}; // concrete seed used by the active/last run

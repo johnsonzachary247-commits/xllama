@@ -118,6 +118,14 @@
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = 0.001;
   scene.add(ground);
+  // Visible ground grid (0.2 m squares) over the disc so Zach can affirm
+  // she is planted on a solid spot instead of floating in the void.
+  var grid = new THREE.GridHelper(4, 20, 0x8a5cff, 0x3a2566);
+  grid.position.y = 0.002;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.5;
+  grid.material.depthWrite = false;
+  scene.add(grid);
 
   var model = null;          // THREE.Group root of the loaded GLB
   var mixer = null;
@@ -147,10 +155,73 @@
   }
   window.nyxCamera = function (name) { applyCamera(String(name || 'FREE')); };
   var springs = [];          // secondary bones (hair/bust/skirt) w/ spring state
+  // Per-part spring tuning. Every joint in a chain used to get the same
+  // target and the same 0.07 rad cap, so rotations stacked down the chain
+  // (5-7 joints = 20-28 degrees at the tip) and hair/shirt blew everywhere.
+  // Now: clothing is stiffer and capped tighter than hair, amplitude fades
+  // with chain depth, and the drive gains below are far smaller.
+  var PHYS = {
+    hair:  { stiff: 55, damp: 11, cap: 0.026, gain: 0.070, wave: 0.0070, ax: 1.0, az: 1.0 },
+    cloth: { stiff: 85, damp: 16, cap: 0.011, gain: 0.030, wave: 0.0020, ax: 1.0, az: 0.8 },
+    // Bust/butt: root joint only, in phase L/R, vertical axis only, tiny.
+    // Per-joint phase made breast tips (nipples) move independently of the
+    // breast and butt cheeks roll in/out, reading as grow/shrink pulsing.
+    // Bust essentially locked (cap 0.002 rad = 0.11 deg): Zach wants calm.
+    bust:  { stiff: 60, damp: 16, cap: 0.002, gain: 0.004, wave: 0, ax: 1.0, az: 0 },
+    butt:  { stiff: 70, damp: 18, cap: 0.004, gain: 0.010, wave: 0, ax: 1.0, az: 0 }
+  };
+  // Hard accessories never spring: choker/necklace chains (spelled
+  // 'neckless' in the model) were cloth-classified and rotated freely
+  // through her neck. Rigid = excluded from springs entirely, they ride
+  // their parent bone. Strings/outer/sleeves stay cloth.
+  function isRigidSpring(name) {
+    return /neckless|necklace|choker|ear_hat|earring|acce/i.test(name) ||
+           /^hat/i.test(name);
+  }
+  function springKind(name) {
+    if (/breast|bust/i.test(name)) return 'bust';
+    if (/butt/i.test(name)) return 'butt';
+    if (/hair|ponytail|twintail|ahoge|back_long|side_|front|ear_hat|tail/i.test(name))
+      return 'hair';
+    return 'cloth';  // outer/shirt hem, strings, sleeves, necklace, hooks
+  }
+  function makeSpring(o) {
+    var depth = 0, p = o.parent;
+    while (p) {
+      for (var i = 0; i < springs.length; i++)
+        if (springs[i].bone === p) { depth++; break; }
+      p = p.parent;
+    }
+    var kind = springKind(o.name);
+    var body = kind === 'bust' || kind === 'butt';
+    // Bust/butt move as one unit: only the chain root springs, deeper
+    // joints (nipple/cheek tips) stay locked to it, L/R share one phase.
+    var amp = body ? (depth === 0 ? 1 : 0) : 1 / (1 + depth * 0.55);
+    return { bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
+             kind: kind, amp: amp, restScale: o.scale.clone(),
+             lastQ: null, lastFinal: null,
+             phase: body ? 0 : depth * 0.45 + (springs.length % 7) * 0.13 };
+  }
   var hipsBone = null, prevHips = null;
+  var legChains = [];  // {thigh, shin, foot} bones for the knee clamp
+  var armChains = [];  // {upper, fore, hand} bones for the elbow clamp
+  // Which way the loaded model faces in stage space: +1 = toes point +Z
+  // (bundled Nyx, Blender export), -1 = toes point -Z (VRoid/VRM custom
+  // models like the pink-skirt upload). Retarget deltas and the joint
+  // clamps are sagittal-sign sensitive: assuming +Z on a -Z model inverts
+  // knee/elbow flexion, so idle knees hyperextend ~10 deg and the old
+  // clamp reflected shy-sway INTO hyperextension. Detected from the
+  // rest toe offset at load; see clampJoints.
+  var facingSign = 1;
+  var baseYaw = 0;  // model.rotation.y at rest (PI for -Z-facing models,
+                    // turned to face the camera like bundled Nyx)
+  var footAnchorLocal = null;  // rest foot-midpoint rel. to model origin
+  var rootLockBlend = 0;       // 0 = travel clip, 1 = feet planted
   var basePos = null;        // frameModel ground offset; bob adds to this
   var catalog = [], catalogById = {}, catalogReady = false;
   var pendingPlay = '', loadingClips = {}, altActions = {};
+  var bakedClips = {};      // actions from the model GLB (fallback only)
+  var replacedClips = {};   // bundled repaired clip has replaced the baked one
   var clipMeta = {};         // name -> {loop, kind, category}
   var modelBoneNames = {};   // sanitized bone names present in the model
   var eyeBones = [], gaze = { x: 0, y: 0, tx: 0, ty: 0, next: 2 };
@@ -217,23 +288,30 @@
       name = 'idle';
     }
     name = resolveName(name);
-    if (name === currentName && isLoop(name) && current === actions[name]) return;
-    if (actions[name]) { startAction(name, actions[name]); return; }
-    if (catalogById[name]) {
-      // Lazy-load the bundled clip; keep the current clip playing meanwhile
-      // (baked idle at worst), then crossfade when it lands.
+    if (name === currentName && isLoop(name) && current === actions[name] &&
+        (!catalogById[name] || replacedClips[name])) return;
+    if (catalogById[name] && !replacedClips[name]) {
+      // The model GLB's baked clips are a fallback with known defects
+      // (baked shy-sway holds her arms straight out at ~96 deg elevation
+      // and shakes; the bundled repaired clip keeps them low at ~14 deg).
+      // Always fetch the bundled clip even when a baked action exists --
+      // the old code started the baked action and never loaded the
+      // replacement, and the starter preload filtered baked names out.
       pendingPlay = name;
       loadBundled(name);
-      if (!current && actions['idle']) startAction('idle', actions['idle']);
+      if (actions[name] && current !== actions[name])
+        startAction(name, actions[name]);  // baked meanwhile, crossfade on land
+      else if (!current && actions['idle']) startAction('idle', actions['idle']);
       return;
     }
+    if (actions[name]) { startAction(name, actions[name]); return; }
     if (actions['idle']) startAction('idle', actions['idle']);
   }
   // Fetch one bundled clip GLB relative to the page (stream resolver /
   // ms-appx-web serve Assets/animations/); on any failure ask the host to
   // feed it as base64 through nyxLoadClip (the ms-appdata route).
   function loadBundled(name) {
-    if (loadingClips[name] || actions[name]) return;
+    if (loadingClips[name] || replacedClips[name]) return;
     loadingClips[name] = 1;
     var done = false;
     function fallback() {
@@ -288,7 +366,7 @@
       // loading queue in registerClipBuffer.
       preloadQueue = ['idle', 'talk', 'shy-sway', 'look-around', 'walk',
                       'wave', 'think', 'sit', 'pose', 'dance', 'celebrate']
-        .filter(function (n) { return catalogById[n] && !actions[n]; });
+        .filter(function (n) { return catalogById[n] && !replacedClips[n]; });
       pumpPreload();
       if (panelOpen) buildPanel();
     } catch (e) { notify('nyx3d-warn:catalog ' + e.message); }
@@ -301,7 +379,7 @@
     loadBundled(name);
     // loadBundled is async; poll for completion, then next.
     var iv = setInterval(function () {
-      if (actions[name] || !loadingClips[name]) {
+      if (replacedClips[name] || !loadingClips[name]) {
         clearInterval(iv);
         preloadBusy = false;
         pumpPreload();
@@ -374,7 +452,8 @@
     // Feet on the ground disc, centred horizontally.
     root.position.x -= center.x;
     root.position.z -= center.z;
-    root.position.y -= box.min.y;
+    root.position.y -= box.min.y + 0.004;  // 4 mm settle: shy-sway soles
+    // hovered mean +8 mm over the disc; idle sinks 5 mm, rest is exact
     basePos = root.position.clone();  // tick bob must add to this, not replace
     var h = Math.max(size.y, 0.5);
     frameH = h;
@@ -531,6 +610,12 @@
         if (mapped[name2] !== undefined) {
           var sn = mapped[name2];
           var D = W[sn].rot.clone().multiply(restW[sn].clone().invert());
+          // No Ry180 conjugation for -Z targets: the model group is
+          // already turned baseYaw=PI and targetRestW was captured AFTER
+          // that turn, so desired world = D * targetRestW is already in
+          // camera space. Tune8 conjugated as well -- a double flip that
+          // left her exactly as backwards on TV (idle knees -9.7..-3.4
+          // deg, arms +74..+78 deg up, simulated with the group turn).
           var tgtRest = targetRestW[name2] || new THREE.Quaternion();
           desired[name2] = D.multiply(tgtRest).normalize();
         } else if (targetParent[name2]) {
@@ -742,6 +827,9 @@
           var sn = mapped[bone];
           var d = world[sn].rot.clone().multiply(restWorld[sn].rot.clone().invert());
           d = axisC.clone().multiply(d).multiply(axisC.clone().invert());
+          // No Ry180 conjugation for -Z targets (see retargetVRMA): the
+          // baseYaw turn + post-turn targetRestW already put this in
+          // camera space; conjugating too double-flips every bend.
           desired[bone] = d.multiply(targetRestW[bone] || new THREE.Quaternion()).normalize();
         } else if (targetParent[bone]) {
           var rel = (targetRestW[targetParent[bone]] || new THREE.Quaternion()).clone()
@@ -787,6 +875,11 @@
   // to bones the model actually has (bind-by-name only; a clip for another
   // rig would otherwise play as a silent T-pose).
   function registerClip(name, clip) {
+    // Strip scale tracks: no clip may pulse bone scale (butt/breast grow-
+    // shrink). Retargeted clips already emit quaternion + hips position.
+    clip.tracks = clip.tracks.filter(function (tr) {
+      return !/\.scale$/.test(tr.name);
+    });
     var bound = 0;
     clip.tracks.forEach(function (tr) {
       var bone = tr.name.substring(0, tr.name.lastIndexOf('.'));
@@ -798,10 +891,13 @@
       if (!bound) { delete loadingClips[name]; return; }
     }
     actions[name] = mixer.clipAction(clip);
+    replacedClips[name] = 1;
+    delete altActions[name];  // loop alt may clone the old baked clip
     delete loadingClips[name];
     notify('nyx3d-clip:' + name);
     if (pendingPlay === name) { pendingPlay = ''; play(name); }
-    else if (name === 'idle' && currentName === 'idle') play('idle');
+    else if (currentName === name && current !== actions[name])
+      startAction(name, actions[name]);  // swap baked -> repaired live
   }
   function registerClipBuffer(name, buf) {
     try {
@@ -875,6 +971,37 @@
     model = gltf.scene;
     scene.add(model);
     frameModel(model);
+    // Facing: bundled Nyx toes point +Z (toward camera); VRoid/VRM
+    // custom models point -Z, which presented the whole model backwards
+    // (back to camera, left/right swapped on screen, sagittal retarget
+    // inverted). Detect from rest toe-vs-foot offset, turn -Z models
+    // 180 deg to face the camera, and remember facingSign for the joint
+    // clamp's anatomical signs. Must run before rest-world capture below
+    // so targetRestW includes the turn -- which is also why retarget
+    // deltas must NOT be Ry180-conjugated on top (tune8 double flip).
+    facingSign = 1; baseYaw = 0;
+    model.updateMatrixWorld(true);
+    var toeSum = new THREE.Vector3(), footSum = new THREE.Vector3();
+    var toeN = 0, footN = 0;
+    model.traverse(function (o) {
+      if (!o.isBone) return;
+      if (/toe/i.test(o.name)) {
+        toeSum.add(o.getWorldPosition(new THREE.Vector3())); toeN++;
+      } else if (/foot/i.test(o.name)) {
+        footSum.add(o.getWorldPosition(new THREE.Vector3())); footN++;
+      }
+    });
+    if (toeN && footN) {
+      var toeOffZ = toeSum.multiplyScalar(1 / toeN).z -
+                    footSum.multiplyScalar(1 / footN).z;
+      if (Math.abs(toeOffZ) > 0.01) facingSign = toeOffZ > 0 ? 1 : -1;
+    }
+    if (facingSign < 0) {
+      baseYaw = Math.PI;
+      model.rotation.y = baseYaw;
+      frameModel(model);  // re-centre after the turn
+    }
+    dbg('facingSign:' + facingSign + ' baseYaw:' + baseYaw.toFixed(2));
     collectMorphs(model);
     var maxAniso = renderer.capabilities.getMaxAnisotropy ?
       renderer.capabilities.getMaxAnisotropy() : 1;
@@ -887,6 +1014,14 @@
         if (m.name === 'body' || m.name === 'body_op') {
           m.transparent = false; m.depthWrite = true;
         }
+        // VRoid/VRM 0.x materials are KHR_materials_unlit with very pale
+        // skin/face textures (face mean ~0.98,0.89,0.85): flat unlit at
+        // full white reads washed-out white on TV with pale strand/seam
+        // lines down chest and face. Pull VRoid-named unlit materials
+        // down so colour survives; bundled Nyx names do not match.
+        if (m.isMeshBasicMaterial && m.color &&
+            /_(SKIN|HAIR|FACE|EYE|CLOTH)$/i.test(m.name || ''))
+          m.color.multiplyScalar(0.8);
         ['map','normalMap','emissiveMap'].forEach(function (k) {
           var t = m[k];
           if (!t || !t.image) return;
@@ -910,9 +1045,9 @@
       if (/hips|pelvis/i.test(o.name) && !hipsBone) hipsBone = o;
       if (/^eye_?[lr]$/i.test(o.name) || /^eye(left|right)$/i.test(o.name))
         eyeBones.push({ bone: o, rest: o.quaternion.clone() });
-      if (/hair|bust|breast|skirt|ponytail|twintail|tail|ribbon/i.test(o.name))
-        springs.push({ bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
-                       phase: springs.length * 0.7 });
+      if (/hair|bust|breast|skirt|ponytail|twintail|tail|ribbon/i.test(o.name) &&
+          !isRigidSpring(o.name))
+        springs.push(makeSpring(o));
     });
     dbg('springs:' + springs.length);
     // Humanoid map for VRMA retargeting of locally-added clips.
@@ -941,10 +1076,9 @@
           });
         });
       model.traverse(function (o) {
-        if (o.isBone && springNames[o.name] &&
+        if (o.isBone && springNames[o.name] && !isRigidSpring(o.name) &&
             !springs.some(function (sp) { return sp.bone === o; }))
-          springs.push({ bone: o, rest: o.quaternion.clone(), vx: 0, vz: 0, x: 0, z: 0,
-                         phase: springs.length * 0.7 });
+          springs.push(makeSpring(o));
       });
       dbg('spring joints:' + springs.length);
       model.updateMatrixWorld(true);
@@ -981,9 +1115,41 @@
         }
       }
     });
+    // Leg/arm chains for the anatomical joint clamp (see clampJoints).
+    // Facing was detected and corrected right after frameModel above.
+    legChains = [];
+    [['leftUpperLeg','leftLowerLeg','leftFoot'],
+     ['rightUpperLeg','rightLowerLeg','rightFoot']].forEach(function (roles) {
+      var bones = roles.map(function (r) {
+        return targetHuman[r] ? model.getObjectByName(targetHuman[r]) : null;
+      });
+      if (bones[0] && bones[1] && bones[2])
+        legChains.push({ thigh: bones[0], shin: bones[1], foot: bones[2] });
+    });
+    armChains = [];
+    [['leftUpperArm','leftLowerArm','leftHand'],
+     ['rightUpperArm','rightLowerArm','rightHand']].forEach(function (roles) {
+      var bones = roles.map(function (r) {
+        return targetHuman[r] ? model.getObjectByName(targetHuman[r]) : null;
+      });
+      if (bones[0] && bones[1] && bones[2])
+        armChains.push({ upper: bones[0], fore: bones[1], hand: bones[2] });
+    });
+    dbg('legChains:' + legChains.length + ' armChains:' + armChains.length);
+    // Rest foot-midpoint anchor for the in-place root lock (plantFeet).
+    if (legChains.length === 2 && basePos) {
+      model.updateMatrixWorld(true);
+      var fa = legChains[0].foot.getWorldPosition(new THREE.Vector3());
+      var fb = legChains[1].foot.getWorldPosition(new THREE.Vector3());
+      // Store in model-local space: plantFeet rotates it by the current
+      // model.rotation.y (baseYaw is PI for -Z-facing custom models).
+      footAnchorLocal = fa.add(fb).multiplyScalar(0.5).sub(model.position)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), -model.rotation.y);
+    }
     mixer = new THREE.AnimationMixer(model);
     (gltf.animations || []).forEach(function (clip) {
       actions[clip.name] = mixer.clipAction(clip);
+      bakedClips[clip.name] = 1;  // fallback until bundled clip replaces it
     });
     mixer.addEventListener('finished', function (e) {
       if (e.action !== current) return;
@@ -1021,6 +1187,100 @@
   window.addEventListener('resize', resize);
   resize();
 
+  // Anatomical joint clamp, after the mixer: knees and elbows never bend
+  // past straight. Some clips (shy-sway, look-around) carry knee flexion
+  // sign-flipped (signed bend to -32 deg on Nyx), and a -Z-facing custom
+  // model inverts every sagittal sign again (pink-skirt idle knees
+  // hyperextended ~10 deg, shy-sway reflected INTO hyperextension by the
+  // old +Z-only clamp). Anatomical flexion is facingSign * signed bend
+  // for knees, the negative for elbows (they flex the opposite way).
+  // Impossible backward bend reflects to the same magnitude of flexion,
+  // preserving sway motion instead of locking the joint; the floor is a
+  // soft 1.5 deg of flexion so a leg never sits locked or past straight.
+  // World-space, so it does not depend on the rig's local bone axes.
+  var MIN_FLEX = 0.026;  // 1.5 deg
+  function clampJoint(a, b, c, bone, sign, right) {
+    var pa = a.getWorldPosition(new THREE.Vector3());
+    var pb = b.getWorldPosition(new THREE.Vector3());
+    var pc = c.getWorldPosition(new THREE.Vector3());
+    var u = pb.clone().sub(pa).normalize();
+    var v = pc.clone().sub(pb).normalize();
+    var bend = Math.atan2(
+      new THREE.Vector3().crossVectors(u, v).dot(right), u.dot(v));
+    var anat = sign * bend;
+    if (anat >= MIN_FLEX) return;
+    var target = Math.max(MIN_FLEX, Math.min(-anat, 2.0));
+    var qCorr = new THREE.Quaternion().setFromAxisAngle(
+      right, sign * (target - anat));
+    var boneWorld = bone.getWorldQuaternion(new THREE.Quaternion());
+    var parentWorld = bone.parent
+      ? bone.parent.getWorldQuaternion(new THREE.Quaternion())
+      : new THREE.Quaternion();
+    bone.quaternion.copy(parentWorld.invert()
+      .multiply(qCorr).multiply(boneWorld)).normalize();
+    bone.updateMatrixWorld(true);
+  }
+  function clampJoints() {
+    if (!model) return;
+    model.updateMatrixWorld(true);
+    var right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+      model.getWorldQuaternion(new THREE.Quaternion()));
+    legChains.forEach(function (leg) {
+      clampJoint(leg.thigh, leg.shin, leg.foot, leg.shin, facingSign, right);
+    });
+    armChains.forEach(function (arm) {
+      clampJoint(arm.upper, arm.fore, arm.hand, arm.fore, -facingSign, right);
+    });
+  }
+
+  // In-place root lock: shy-sway's hips translate 13.3 cm side to side
+  // and the leg rotations amplify that to a 26.6 cm foot slide (the
+  // lateral moonwalk Zach saw once the grid made it visible). The sway
+  // itself is the point of the clip, so do not attenuate the hips track;
+  // instead counter-shift the model root by the foot-midpoint drift, so
+  // her hips sway over planted feet. Simulated on the bundled clips:
+  // shy-sway foot slide 26.6 -> 1.0 cm XZ, idle 0, look-around 0.7 ->
+  // 0.4 cm, hips sway preserved. Travel clips (walk/run/jump/...) are
+  // exempt and the lock blends out over ~0.3 s so she does not snap
+  // back to the disc centre when one starts.
+  var TRAVEL_CAT = { walk:1, locomotion:1, run:1, jump:1, fall:1,
+                     swim:1, lie:1, 'pose-lying':1 };
+  function isTravelClip(name) {
+    if (TRAVEL_CAT[metaFor(name).category]) return true;
+    return /walk|run|jog|sprint|jump|climb|crawl|swim|dodge|strafe|get-?up|fall/i
+      .test(name || '');
+  }
+  function plantFeet(dt) {
+    if (!model || !basePos || !footAnchorLocal || legChains.length !== 2)
+      return;
+    var target = (current && !isTravelClip(currentName)) ? 1 : 0;
+    var step = dt * 3;
+    rootLockBlend += THREE.MathUtils.clamp(target - rootLockBlend,
+                                           -step, step);
+    if (rootLockBlend <= 0.001) {
+      model.position.x = basePos.x;
+      model.position.z = basePos.z;
+      return;
+    }
+    model.updateMatrixWorld(true);
+    var fa = legChains[0].foot.getWorldPosition(new THREE.Vector3());
+    var fb = legChains[1].foot.getWorldPosition(new THREE.Vector3());
+    var mid = fa.add(fb).multiplyScalar(0.5);
+    // Undo last frame's compensation to get the clip's raw foot drift.
+    mid.x -= model.position.x - basePos.x;
+    mid.z -= model.position.z - basePos.z;
+    // Desired midpoint: rest anchor, rotated with the model (slow-turn).
+    var cy = Math.cos(model.rotation.y), sy = Math.sin(model.rotation.y);
+    var wantX = basePos.x + footAnchorLocal.x * cy + footAnchorLocal.z * sy;
+    var wantZ = basePos.z - footAnchorLocal.x * sy + footAnchorLocal.z * cy;
+    // Cap the counter-shift so a lunge/step clip cannot yank her across
+    // the stage; in-place clips drift well under this.
+    var offX = THREE.MathUtils.clamp(mid.x - wantX, -0.25, 0.25);
+    var offZ = THREE.MathUtils.clamp(mid.z - wantZ, -0.25, 0.25);
+    model.position.x = basePos.x - offX * rootLockBlend;
+    model.position.z = basePos.z - offZ * rootLockBlend;
+  }
+
   var lastFrameAt = 0, ticking = false;
   function tick() {
     if (ticking) return;  // watchdog + rAF must never double-step the mixer
@@ -1030,6 +1290,8 @@
     var dt = Math.min(clock.getDelta(), 0.1);
     elapsed += dt;
     if (mixer) mixer.update(dt);
+    clampJoints();
+    plantFeet(dt);
 
     // Loop seam crossfade: just before a looping clip ends, fade into a
     // second action of the same clip restarted at zero.
@@ -1064,14 +1326,15 @@
       // by the shortest angle (the old damp could reverse-spin ~360 deg).
       if (elapsed < turnUntil) model.rotation.y += dt * (Math.PI * 2 / 4.5);
       else {
-        var wrapped = Math.atan2(Math.sin(model.rotation.y), Math.cos(model.rotation.y));
-        model.rotation.y = wrapped * Math.pow(0.001, dt);
+        var relYaw = model.rotation.y - baseYaw;
+        var wrapped = Math.atan2(Math.sin(relYaw), Math.cos(relYaw));
+        model.rotation.y = baseYaw + wrapped * Math.pow(0.001, dt);
       }
       // Gentle breathing bob when idle; always relative to the framed base
       // position (the old code overwrote root Y and sank her to the disc).
       if (basePos) {
         if (!current || currentName === 'idle') {
-          model.position.y = basePos.y + Math.sin(elapsed * 1.6) * 0.006;
+          model.position.y = basePos.y + Math.sin(elapsed * 1.6) * 0.002;
           model.rotation.z = Math.sin(elapsed * 0.55) * 0.008;
         } else { model.position.y = basePos.y; model.rotation.z = 0; }
       }
@@ -1129,32 +1392,61 @@
     // fighting any clip that moved those bones), substepped so a long
     // frame cannot ring the stiff spring.
     if (springs.length) {
-      var driveX = Math.sin(elapsed * 1.7) * 0.6, driveZ = Math.cos(elapsed * 1.3) * 0.6;
+      // Gentle idle sway only; hips velocity is a nudge, not a wind gust.
+      // (Was: idle 0.6, hips velocity x2.2 clamped at +-2, speaking 0.5,
+      // one shared target gain 0.025 and wave 0.012 for every joint.)
+      var driveX = Math.sin(elapsed * 1.7) * 0.22, driveZ = Math.cos(elapsed * 1.3) * 0.22;
       if (hipsBone) {
         var hp = new THREE.Vector3();
         hipsBone.getWorldPosition(hp);
         if (prevHips && dt > 0) {
-          driveX += THREE.MathUtils.clamp((hp.y - prevHips.y) / dt, -2, 2) * 2.2;
-          driveZ += THREE.MathUtils.clamp((hp.x - prevHips.x) / dt, -2, 2) * 2.2;
+          driveX += THREE.MathUtils.clamp((hp.y - prevHips.y) / dt, -1.2, 1.2) * 0.55;
+          driveZ += THREE.MathUtils.clamp((hp.x - prevHips.x) / dt, -1.2, 1.2) * 0.55;
         }
         prevHips = hp;
       }
-      if (speaking) driveX += Math.sin(speakPhase) * 0.5;
+      if (speaking) driveX += Math.sin(speakPhase) * 0.18;
+      driveX = THREE.MathUtils.clamp(driveX, -1.2, 1.2);
+      driveZ = THREE.MathUtils.clamp(driveZ, -1.2, 1.2);
       var q = new THREE.Quaternion(), e = new THREE.Euler();
       var steps = Math.max(1, Math.ceil(dt / (1 / 120)));
       var h = dt / steps;
       for (var s2 = 0; s2 < springs.length; s2++) {
         var sp = springs[s2];
-        var stiff = 42, damp = 9;
+        var P = PHYS[sp.kind] || PHYS.cloth;
+        var tx = (driveX * P.gain + Math.sin(elapsed * 2.1 + sp.phase) * P.wave) * sp.amp;
+        var tz = (driveZ * P.gain + Math.cos(elapsed * 1.8 + sp.phase) * P.wave) * sp.amp;
         for (var st = 0; st < steps; st++) {
-          sp.vx += ((driveX * 0.025 + Math.sin(elapsed * 2.1 + sp.phase) * 0.012) - sp.x) * stiff * h - sp.vx * damp * h;
-          sp.vz += ((driveZ * 0.025 + Math.cos(elapsed * 1.8 + sp.phase) * 0.012) - sp.z) * stiff * h - sp.vz * damp * h;
-          sp.x = THREE.MathUtils.clamp(sp.x + sp.vx * h, -0.07, 0.07);
-          sp.z = THREE.MathUtils.clamp(sp.z + sp.vz * h, -0.07, 0.07);
+          sp.vx = THREE.MathUtils.clamp(
+            sp.vx + ((tx - sp.x) * P.stiff - sp.vx * P.damp) * h, -0.6, 0.6);
+          sp.vz = THREE.MathUtils.clamp(
+            sp.vz + ((tz - sp.z) * P.stiff - sp.vz * P.damp) * h, -0.6, 0.6);
+          sp.x = THREE.MathUtils.clamp(sp.x + sp.vx * h, -P.cap, P.cap);
+          sp.z = THREE.MathUtils.clamp(sp.z + sp.vz * h, -P.cap, P.cap);
         }
-        e.set(sp.x, 0, sp.z);
+        e.set(sp.x * (P.ax == null ? 1 : P.ax), 0, sp.z * (P.az == null ? 1 : P.az));
         q.setFromEuler(e);
+        // Absolute, not accumulating: clips carry no breast/choker tracks,
+        // so the mixer never resets those bones and a bare multiply(q)
+        // stacked the capped delta every frame (0.008 rad x 60fps =
+        // nipples pitching sky-to-floor, choker spinning through her
+        // neck). If the bone still holds last frame's final quaternion,
+        // the mixer did not rewrite it: undo last frame's delta first.
+        // If it differs, the mixer wrote a fresh pose; apply clean.
+        if (sp.lastQ && sp.lastFinal &&
+            Math.abs(sp.bone.quaternion.x - sp.lastFinal.x) < 1e-6 &&
+            Math.abs(sp.bone.quaternion.y - sp.lastFinal.y) < 1e-6 &&
+            Math.abs(sp.bone.quaternion.z - sp.lastFinal.z) < 1e-6 &&
+            Math.abs(sp.bone.quaternion.w - sp.lastFinal.w) < 1e-6) {
+          var inv = sp.lastQ.clone().inverse();
+          sp.bone.quaternion.multiply(inv);
+        }
         sp.bone.quaternion.multiply(q);
+        sp.lastQ = q.clone();
+        sp.lastFinal = sp.bone.quaternion.clone();
+        // No scale pulsing, ever: bust/butt bones keep rest scale.
+        if ((sp.kind === 'bust' || sp.kind === 'butt') && sp.restScale)
+          sp.bone.scale.copy(sp.restScale);
       }
     }
 
@@ -1166,14 +1458,69 @@
   var GROUPS = [
     ['Jacket', ['outer_1']], ['Tank top', ['tanktop']], ['Pants', ['Pants']],
     ['Underwear', ['underwear']], ['Boots', ['Boots']],
-    ['Hair', ['hair_base', 'hair_long']], ['Hat', ['hat']],
+    ['Hat', ['hat']],
     ['Choker', ['choker']], ['Necklace', ['necklace']],
     ['Accessories', ['acce']]
   ];
+  // VRoid/VRM models: clothing is material groups inside one Body mesh,
+  // not separate meshes. These rows hide by material-name pattern and
+  // only appear when the loaded model actually has that material.
+  var MAT_GROUPS = [
+    ['Skirt', /Bottoms/i], ['Bow tie', /Accessory_Tie/i],
+    ['Shoes', /_Shoes_/i], ['Glasses', /Accessory_Glasses/i],
+    ['Onepiece', /Onepiece/i]
+  ];
+  // Tune10: panel rows are per-model. A row shows only when its target
+  // mesh/material exists on the loaded model, so e.g. purplebae (glasses
+  // + onepiece sleeve only, bikini painted on) never shows Nyx's jacket/
+  // pants/boots rows or the pink model's skirt row.
+  var matPresent = {};    // MAT_GROUPS label -> material found on model
+  var groupPresent = {};  // GROUPS label -> mesh found on model
+  var hairPresent = { base: false, long: false, single: false };
+  function hasMesh(o) {
+    if (!o) return false;
+    if (o.isMesh) return true;
+    var found = false;
+    o.traverse(function (c) { if (c.isMesh) found = true; });
+    return found;
+  }
+  function scanOutfit() {
+    matPresent = {}; groupPresent = {};
+    hairPresent = { base: false, long: false, single: false };
+    if (!model) return;
+    GROUPS.forEach(function (g) {
+      groupPresent[g[0]] = g[1].some(function (n) {
+        return hasMesh(model.getObjectByName(n));
+      });
+    });
+    hairPresent.base = hasMesh(model.getObjectByName('hair_base'));
+    hairPresent.long = hasMesh(model.getObjectByName('hair_long'));
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+        if (!m) return;
+        var mn = m.name || '';
+        MAT_GROUPS.forEach(function (g) {
+          if (g[1].test(mn)) matPresent[g[0]] = true;
+        });
+        if (/_HAIR(_\d+)?( \(Instance\))?$/i.test(mn))
+          hairPresent.single = true;
+      });
+    });
+  }
   var outfit = {};   // group label -> visible (default true)
   try { outfit = JSON.parse(localStorage.getItem('nyx-outfit') || '{}'); } catch (e) {}
   var panelEl = document.getElementById('panel');
   var panelOpen = false, panelRows = [];
+  // Hair length: hair_base is the short style (cap/bangs to the jaw),
+  // hair_long is the waist-length layer over it. 'long' (default) shows
+  // both, 'short' hides hair_long, 'off' hides both (old Hair toggle).
+  function hairLength() {
+    if (outfit.HairLength === 'short' || outfit.HairLength === 'off')
+      return outfit.HairLength;
+    if (outfit.Hair === false) return 'off';  // saved by the old toggle
+    return 'long';
+  }
   function applyOutfit() {
     if (!model) return;
     GROUPS.forEach(function (g) {
@@ -1183,6 +1530,27 @@
         if (o) o.visible = vis;
       });
     });
+    MAT_GROUPS.forEach(function (g) {
+      var vis = outfit[g[0]] !== false;
+      model.traverse(function (o) {
+        if (!o.isMesh || !o.material) return;
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+          if (m && g[1].test(m.name || '')) { matPresent[g[0]] = true; o.visible = vis; }
+        });
+      });
+    });
+    var hl = hairLength();
+    var hb = model.getObjectByName('hair_base');
+    var hlong = model.getObjectByName('hair_long');
+    if (hb) hb.visible = hl !== 'off';
+    if (hlong) hlong.visible = hl === 'long';
+    if (!hb && !hlong)  // VRoid hair: one style, 'off' hides it
+      model.traverse(function (o) {
+        if (!o.isMesh || !o.material) return;
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+          if (m && /_HAIR(_\d+)?( \(Instance\))?$/i.test(m.name || '')) o.visible = hl !== 'off';
+        });
+      });
   }
   function saveOutfit() {
     try { localStorage.setItem('nyx-outfit', JSON.stringify(outfit)); } catch (e) {}
@@ -1192,15 +1560,53 @@
     try { outfit = JSON.parse(String(json || '{}')); } catch (e) { return; }
     applyOutfit(); if (panelOpen) buildPanel();
   };
+  // Avatar library: host feeds bundled Nyx + LocalState nyx-models list;
+  // A on a row asks the host to switch live (stage re-navigates).
+  var library = { active: 'bundled', models: [{ name: 'bundled', label: 'Nyx (bundled)' }] };
+  var libraryAsked = false;
+  window.nyxModels = function (json) {
+    try { library = JSON.parse(String(json || '{}')); } catch (e) { return; }
+    if (panelOpen) buildPanel();
+  };
   var selIdx = 0, armA = false, navRepeatAt = 0;
   function buildPanel() {
     var keepScroll = panelEl.scrollTop;
     panelRows = [];
-    var html = '<h3 data-sec="outfit">Outfit</h3>';
+    scanOutfit();
+    // Only rows that toggle something on THIS model; hide the whole
+    // Outfit section when the model has nothing removable.
+    var outfitRows = '';
+    var hairBoth = hairPresent.base && hairPresent.long;
+    var hairAny = hairPresent.base || hairPresent.long || hairPresent.single;
+    var hairRow = !hairAny ? '' :
+      '<div class="row" data-kind="hair" data-name="HairLength">' +
+      (hairBoth ? 'Hair length' : 'Hair') +
+      '<span class="st">' +
+      (hairBoth ? hairLength() : (hairLength() !== 'off' ? 'on' : 'off')) +
+      '</span></div>';
+    var hairPlaced = false;
     GROUPS.forEach(function (g) {
-      html += '<div class="row" data-kind="group" data-name="' + g[0] + '">' + g[0] +
+      if (!groupPresent[g[0]]) return;
+      outfitRows += '<div class="row" data-kind="group" data-name="' + g[0] + '">' + g[0] +
+        '<span class="st">' + (outfit[g[0]] !== false ? 'on' : 'off') + '</span></div>';
+      if (g[0] === 'Boots') {  // hair row sits where the old Hair toggle was
+        outfitRows += hairRow; hairPlaced = true;
+      }
+    });
+    MAT_GROUPS.forEach(function (g) {
+      if (!matPresent[g[0]]) return;
+      outfitRows += '<div class="row" data-kind="group" data-name="' + g[0] + '">' + g[0] +
         '<span class="st">' + (outfit[g[0]] !== false ? 'on' : 'off') + '</span></div>';
     });
+    if (!hairPlaced) outfitRows += hairRow;
+    if (!libraryAsked) { libraryAsked = true; notify('nyx-models-request'); }
+    var html = '<h3 data-sec="models">Models</h3>';
+    (library.models || []).forEach(function (m) {
+      html += '<div class="row" data-kind="model" data-name="' + m.name + '">' +
+        m.label + '<span class="st">' +
+        (library.active === m.name ? 'active' : 'switch') + '</span></div>';
+    });
+    html += outfitRows ? '<h3 data-sec="outfit">Outfit</h3>' + outfitRows : '';
     html += '<h3 data-sec="animations">Animations (' + catalog.length + ')</h3>';
     html += '<div class="row" data-kind="filter" data-name="filter">Show: ' +
       panelFilter + '<span class="st">change</span></div>';
@@ -1283,6 +1689,21 @@
     if (kind === 'group') {
       outfit[name] = outfit[name] === false ? true : false;
       applyOutfit(); saveOutfit(); buildPanel();
+    } else if (kind === 'hair') {
+      var cur = hairLength();
+      scanOutfit();
+      // Two hair styles (Nyx): long/short/off. One style (VRoid):
+      // plain on/off -- 'short' would change nothing on screen.
+      outfit.HairLength = (hairPresent.base && hairPresent.long)
+        ? (cur === 'long' ? 'short' : cur === 'short' ? 'off' : 'long')
+        : (cur === 'off' ? 'long' : 'off');
+      delete outfit.Hair;  // superseded by HairLength
+      applyOutfit(); saveOutfit(); buildPanel();
+    } else if (kind === 'model') {
+      if (library.active !== name) {
+        library.active = name; toast('Switching model...');
+        notify('nyx-model-select:' + name); buildPanel();
+      }
     } else if (kind === 'filter') {
       panelFilter = panelFilter === 'all' ? 'animation'
         : panelFilter === 'animation' ? 'pose' : 'all';
@@ -1294,7 +1715,7 @@
     } else if (kind === 'phone') { notify('nyx-phone-open'); }
     else if (kind === 'reset') {
       camYaw = 0; camPitch = 0;
-      applyCamera('FREE'); if (model) model.rotation.y = 0; play('idle'); buildPanel();
+      applyCamera('FREE'); if (model) model.rotation.y = baseYaw; play('idle'); buildPanel();
     } else { play(name); buildPanel(); }
   }
   // One menu system: this panel. Native chrome is only the bottom bar.
