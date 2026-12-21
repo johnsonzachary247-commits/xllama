@@ -39,7 +39,7 @@
 <canvas id="c"></canvas>
 <div id="dbg"></div>
 <div id="tabs"></div>
-<div id="toast"></div><div id="hints">Y panel &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit</div>
+<div id="toast"></div><div id="hints">Y panel &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit 360 &middot; D-pad up/down zoom &middot; R3 reset view</div>
 <div id="panel"></div>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
@@ -139,13 +139,16 @@
   var turnUntil = 0;         // slow-turn procedural rotation end time
   var morphs = [];           // {mesh, blink:[idx], mouth:[idx], joy:[idx]}
   var frameH = 1.6, frameDist = 3, camMode = 'FREE', camYaw = 0, camPitch = 0;
+  var camZoom = 1;  // user zoom multiplier on the tab distance (tune11)
   // Camera tabs from Zach's PC companion: FREE full body, INTIMATE face/
   // upper, NEAR closer full, ROOM pulled back.
   var CAMS = { FREE:[1,.55,.52], INTIMATE:[.42,.80,.76], NEAR:[.68,.58,.54], ROOM:[1.55,.60,.50] };
   function applyCamera(name) {
     camMode = CAMS[name] ? name : 'FREE';
     var c = CAMS[camMode];
-    var d = frameDist * c[0];
+    // Absolute distance clamp: never inside her (near plane 0.1) and
+    // never out past the fog (6..14) where she would vanish.
+    var d = THREE.MathUtils.clamp(frameDist * c[0] * camZoom, 0.45, 7);
     camera.position.set(Math.sin(camYaw) * d, frameH * c[1] + camPitch * frameH,
                         Math.cos(camYaw) * d);
     camera.lookAt(0, frameH * c[2], 0);
@@ -153,7 +156,7 @@
     if (tabs) for (var i = 0; i < tabs.children.length; i++)
       tabs.children[i].className = 'tab' + (tabs.children[i].textContent === camMode ? ' sel' : '');
   }
-  window.nyxCamera = function (name) { applyCamera(String(name || 'FREE')); };
+  window.nyxCamera = function (name) { camZoom = 1; applyCamera(String(name || 'FREE')); };
   var springs = [];          // secondary bones (hair/bust/skirt) w/ spring state
   // Per-part spring tuning. Every joint in a chain used to get the same
   // target and the same 0.07 rad cap, so rotations stacked down the chain
@@ -1708,13 +1711,13 @@
       panelFilter = panelFilter === 'all' ? 'animation'
         : panelFilter === 'animation' ? 'pose' : 'all';
       buildPanel();
-    } else if (kind === 'cam') { applyCamera(name); buildPanel(); }
+    } else if (kind === 'cam') { camZoom = 1; applyCamera(name); buildPanel(); }
     else if (kind === 'color') {
       renderer.setClearColor(parseInt(name, 10), 1);
       scene.fog.color.setHex(parseInt(name, 10));
     } else if (kind === 'phone') { notify('nyx-phone-open'); }
     else if (kind === 'reset') {
-      camYaw = 0; camPitch = 0;
+      camYaw = 0; camPitch = 0; camZoom = 1;
       applyCamera('FREE'); if (model) model.rotation.y = baseYaw; play('idle'); buildPanel();
     } else { play(name); buildPanel(); }
   }
@@ -1746,6 +1749,7 @@
   var CAM_ORDER = ['FREE','INTIMATE','NEAR','ROOM'];
   function cycleCamera(dir) {
     var i = CAM_ORDER.indexOf(camMode);
+    camZoom = 1;
     applyCamera(CAM_ORDER[(i + dir + CAM_ORDER.length) % CAM_ORDER.length]);
     toast(camMode);
   }
@@ -1783,12 +1787,29 @@
     if (pRB) cycleCamera(1);
     if (pLT) cycleAnim(-1);
     if (pRT) cycleAnim(1);
-    // Right stick orbits the camera (FREE feels best; works in any mode).
+    // Right stick orbits the camera: FULL 360 (tune11 -- the old
+    // +/-1.2 rad clamp stopped him at ~69 deg each way). Yaw wraps;
+    // nothing eases it back, it stays where he leaves it until R3 /
+    // panel Reset. Stick Y still raises/lowers the camera.
     var rx = pad.axes[2] || 0, ry = pad.axes[3] || 0;
     if (Math.abs(rx) > 0.18 || Math.abs(ry) > 0.18) {
-      camYaw = THREE.MathUtils.clamp(camYaw + rx * 0.045, -1.2, 1.2);
+      camYaw += rx * 0.055;
+      camYaw = Math.atan2(Math.sin(camYaw), Math.cos(camYaw));
       camPitch = THREE.MathUtils.clamp(camPitch - ry * 0.02, -0.25, 0.35);
       applyCamera(camMode);
+    }
+    // D-pad up/down zooms while the panel is closed (panel open they
+    // navigate rows, unchanged). Hold to keep zooming. LT/RT stay
+    // animation cycle, LB/RB stay camera tabs.
+    if (!panelOpen && (held(12) || held(13))) {
+      camZoom = THREE.MathUtils.clamp(
+        camZoom * (held(12) ? 0.985 : 1.015), 0.25, 2.2);
+      applyCamera(camMode);
+    }
+    // R3 click: back to front view at standard distance, same tab.
+    if (pressed(11)) {
+      camYaw = 0; camPitch = 0; camZoom = 1;
+      applyCamera(camMode); toast('View reset');
     }
     if (!panelOpen) return;
     var now = Date.now(), ay = pad.axes[1] || 0, dir = 0;

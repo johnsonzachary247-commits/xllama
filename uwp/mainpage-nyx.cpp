@@ -71,7 +71,7 @@ constexpr const char* kNyxSystemPrompt =
 // panel lists bundled Nyx + stored models and switches live. Selecting
 // copies the file into the nyx-renderer override slot and bumps the patch
 // marker so the stage re-navigates with the new model.
-std::filesystem::path NyxLocalRoot() {
+std::filesystem::path NyxLibraryRoot() {
     auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
     return std::filesystem::path(std::wstring(folder.c_str()));
 }
@@ -80,18 +80,18 @@ std::string NyxModelsJson() {
     std::error_code ec;
     std::string active = "bundled";
     {
-        std::ifstream in(NyxLocalRoot() / L"nyx-renderer" / L"nyx-model-name.txt");
+        std::ifstream in(NyxLibraryRoot() / L"nyx-renderer" / L"nyx-model-name.txt");
         std::string name((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         while (!name.empty() && (name.back() == '\n' || name.back() == '\r'))
             name.pop_back();
         if (!name.empty() &&
-            std::filesystem::is_regular_file(NyxLocalRoot() / L"nyx-renderer" / L"nyx-model.glb",
+            std::filesystem::is_regular_file(NyxLibraryRoot() / L"nyx-renderer" / L"nyx-model.glb",
                                              ec))
             active = name;
     }
     std::string out = "{\"active\":\"" + ::xllama::json_escape(active) +
                       "\",\"models\":[{\"name\":\"bundled\",\"label\":\"Nyx (bundled)\"}";
-    const auto dir = NyxLocalRoot() / L"nyx-models";
+    const auto dir = NyxLibraryRoot() / L"nyx-models";
     if (std::filesystem::is_directory(dir, ec)) {
         for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
             if (!e.is_regular_file(ec))
@@ -108,7 +108,7 @@ std::string NyxModelsJson() {
 
 bool NyxSelectLibraryModel(const std::string& name) {
     std::error_code ec;
-    const auto slot_dir = NyxLocalRoot() / L"nyx-renderer";
+    const auto slot_dir = NyxLibraryRoot() / L"nyx-renderer";
     std::filesystem::create_directories(slot_dir, ec);
     if (name == "bundled") {
         std::filesystem::remove(slot_dir / L"nyx-model.glb", ec);
@@ -117,7 +117,7 @@ bool NyxSelectLibraryModel(const std::string& name) {
         if (name.find_first_of("/\\") != std::string::npos || name.size() < 5 ||
             name.compare(name.size() - 4, 4, ".glb") != 0)
             return false;
-        const auto src = NyxLocalRoot() / L"nyx-models" / ::xllama::utf8_to_wstring(name);
+        const auto src = NyxLibraryRoot() / L"nyx-models" / ::xllama::utf8_to_wstring(name);
         std::ifstream in(src, std::ios::binary);
         if (!in)
             return false;
