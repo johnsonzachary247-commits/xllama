@@ -63,7 +63,7 @@ inline bool api_pull_model_allowed(const PullModelDescriptor& model) {
     if (model_id_is_withdrawn(model.name))
         return false;
     if (!model.role.empty() && model.role != "coding" && model.role != "embedding" &&
-        model.role != "transcription" && model.role != "rerank")
+        model.role != "transcription" && model.role != "rerank" && model.role != "vision")
         return false;
     for (const auto& pin : model.sha256_pins) {
         if (!valid_pull_sha256(pin))
@@ -77,7 +77,7 @@ inline bool api_pull_model_allowed(const PullModelDescriptor& model) {
 // each request loads and frees them, so the pull ends at the download and the
 // chat model stays.
 inline bool api_pull_loads_session(const std::string& role) {
-    return role != "transcription" && role != "rerank";
+    return role != "transcription" && role != "rerank" && role != "vision";
 }
 
 class ApiPullGate {

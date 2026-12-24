@@ -456,8 +456,13 @@ void MainPageController::Init() {
             using VK = winrt::Windows::System::VirtualKey;
             switch (e.Key()) {
             case VK::GamepadView:
-                if (s->m_nyx_mode)
+                if (s->m_nyx_mode) {
+                    s->FeedNyxModels();
+                    s->Nyx3dScript(L"nyxCarouselOpen", L"");
+                    s->m_nyxWebView.Focus(FocusState::Programmatic);
+                    e.Handled(true);
                     break;
+                }
                 s->m_outputBody.Blocks().Clear();
                 s->m_currentParagraph = winrt::Windows::UI::Xaml::Documents::Paragraph();
                 s->m_outputBody.Blocks().Append(s->m_currentParagraph);
@@ -473,10 +478,13 @@ void MainPageController::Init() {
                 s->SetStatus(L"Ready");
                 e.Handled(true);
                 break;
+            case VK::GamepadMenu: // Start button: same panel as Y
             case VK::GamepadY:
                 if (s->m_nyx_mode) {
                     // Y toggles the one panel; page owns row navigation.
                     s->m_nyx_panel_open = !s->m_nyx_panel_open;
+                    if (s->m_nyx_panel_open)
+                        s->FeedNyxModels();
                     s->Nyx3dScript(L"nyxPanel", s->m_nyx_panel_open ? L"outfit" : L"");
                     if (s->m_nyx_panel_open)
                         s->m_nyxWebView.Focus(FocusState::Programmatic);

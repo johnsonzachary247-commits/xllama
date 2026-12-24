@@ -103,6 +103,14 @@ std::string NyxModelsJson() {
                    ::xllama::json_escape(name.substr(0, name.size() - 4)) + "\"}";
         }
     }
+    if (active != "bundled" &&
+        out.find("\"" + active + "\"") == std::string::npos) {
+        const std::string stem = active.size() > 4
+                                     ? active.substr(0, active.size() - 4) : active;
+        out += ",{\"name\":\"" + ::xllama::json_escape(active) +
+               "\",\"label\":\"" + ::xllama::json_escape(stem) +
+               "\",\"activeOnly\":true}";
+    }
     return out + "]}";
 }
 
@@ -423,8 +431,14 @@ struct NyxRendererResolver
         if (path.find(L"/models/") != std::wstring::npos &&
             name.size() > 4 && name.compare(name.size() - 4, 4, ".glb") == 0 &&
             name.find_first_of("/\\") == std::string::npos) {
-            const auto file = NyxLibraryRoot() / L"nyx-models" /
-                              ::xllama::utf8_to_wstring(name);
+            const auto file =
+                name == "bundled.glb"
+                    ? std::filesystem::path(std::wstring(
+                          winrt::Windows::ApplicationModel::Package::Current()
+                              .InstalledLocation().Path().c_str())) /
+                          L"Assets" / L"nyx-model.glb"
+                    : NyxLibraryRoot() / L"nyx-models" /
+                          ::xllama::utf8_to_wstring(name);
             std::vector<std::uint8_t> bytes;
             if (!ReadWholeFile(file, bytes)) co_return nullptr;
             using namespace winrt::Windows::Storage::Streams;
@@ -527,7 +541,7 @@ void MainPageController::BuildNyxOverlay() {
     m_nyxOverlay.Background(SolidColorBrush({255, 18, 10, 32}));
     m_nyxOverlay.Visibility(Visibility::Collapsed);
     // Same TV-safe inset as the chat grid.
-    m_nyxOverlay.Margin(ThicknessHelper::FromLengths(48, 27, 48, 27));
+    m_nyxOverlay.Margin(ThicknessHelper::FromLengths(24, 14, 24, 14));
 
     RowDefinition image_row;
     image_row.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
@@ -658,9 +672,17 @@ void MainPageController::BuildNyxOverlay() {
     Grid::SetColumn(m_nyxOutfitButton, 3);
 
     m_nyxInput = TextBox();
-    m_nyxInput.PlaceholderText(L"Talk to Roxy, or type (gamepad A opens keyboard)...");
-    m_nyxInput.FontSize(20);
+    m_nyxInput.PlaceholderText(L"Talk to Roxy, or type...");
+    m_nyxInput.FontSize(19);
     m_nyxInput.IsSpellCheckEnabled(false);
+    { // Chat input scope: without it the Xbox keyboard opened letterless.
+        using namespace winrt::Windows::UI::Xaml::Input;
+        InputScopeName sname;
+        sname.NameValue(InputScopeNameValue::Chat);
+        InputScope scope;
+        scope.Names().Append(sname);
+        m_nyxInput.InputScope(scope);
+    }
     prepare_pad_text_box(m_nyxInput);
     m_nyxInput.IsFocusEngagementEnabled(true);
     Grid::SetColumn(m_nyxInput, 4);
@@ -751,9 +773,68 @@ void MainPageController::NavigateNyxRenderer() {
 
 // Hot content updates while Nyx runs: LAN endpoints touch nyx-reload.txt;
 // poll it and apply clips/persona/update-notice without reinstall/restart.
+void MainPageController::FeedNyxModels() {
+    const std::string json = NyxModelsJson();
+    ::xllama::log_output(("[xllama] nyx3d: feeding library " + json + "\n").c_str());
+    Nyx3dScript(L"nyxModels", ::xllama::utf8_to_wstring(json));
+}
+
+void MainPageController::WriteNyxVoiceState() {
+    std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-voice-state.txt",
+                      std::ios::trunc);
+    const bool listening = m_nyx_conversation && !m_is_running.load();
+    out << "listening=" << (listening ? "true" : "false") << "\n"
+        << "speaking=" << (m_nyxMouthPhase > 0 ? "true" : "false") << "\n"
+        << "conversation=" << (m_nyx_conversation ? "true" : "false") << "\n";
+}
+
+winrt::fire_and_forget MainPageController::NyxDrainOutboxAsync() {
+    auto self = shared_from_this();
+    try {
+        auto args = winrt::single_threaded_vector<winrt::hstring>();
+        auto result = co_await self->m_nyxWebView.InvokeScriptAsync(
+            L"nyxDrainOutbox", args);
+        std::wstring all(result.c_str());
+        std::size_t at = 0;
+        while (at < all.size()) {
+            const std::size_t nl = all.find(L'\n', at);
+            std::wstring msg = all.substr(
+                at, nl == std::wstring::npos ? std::wstring::npos : nl - at);
+            if (!msg.empty())
+                self->HandleNyxNotify(msg);
+            if (nl == std::wstring::npos)
+                break;
+            at = nl + 1;
+        }
+    } catch (...) {
+        // Page not up / old renderer without the outbox: next tick retries.
+    }
+}
+
 void MainPageController::NyxHotReloadTick() {
     if (!m_nyx_mode)
         return;
+    WriteNyxVoiceState();
+    if (m_nyx3d_ready && m_nyxWebView)
+        NyxDrainOutboxAsync();
+    { // LAN say queue (POST /api/nyx/say): speak unseen lines on the TV.
+        std::ifstream sin(NyxAnimationsDir().parent_path() / L"nyx-say.txt");
+        std::stringstream sss;
+        sss << sin.rdbuf();
+        const std::string all = sss.str();
+        if (!all.empty() && all != m_nyx_say_seen) {
+            m_nyx_say_seen = all;
+            const std::size_t nl = all.find('\n');
+            const std::string text =
+                nl == std::string::npos ? all : all.substr(nl + 1);
+            if (!text.empty()) {
+                m_nyxCaption.Text(
+                    winrt::hstring(::xllama::utf8_to_wstring(text).c_str()));
+                if (m_nyx_voice)
+                    SpeakNyxAsync(::xllama::utf8_to_wstring(text));
+            }
+        }
+    }
     if (!m_nyx3d_ready && m_nyxWebView)
         NyxPollReadyAsync();
     // Brain landing mid-session (download or LAN upload): switch to the
@@ -857,7 +938,7 @@ void MainPageController::EnterNyxMode() {
     }
     if (!m_nyxReloadTimer) {
         m_nyxReloadTimer = DispatcherTimer{};
-        m_nyxReloadTimer.Interval(std::chrono::seconds(3));
+        m_nyxReloadTimer.Interval(std::chrono::milliseconds(700));
         auto weak = weak_from_this();
         m_nyxReloadTimer.Tick([weak](IInspectable const&, IInspectable const&) {
             if (auto s = weak.lock())
@@ -1070,6 +1151,7 @@ void MainPageController::OnNyx3dReady(std::string const& clips) {
         Nyx3dScript(L"nyxOutfit", ::xllama::utf8_to_wstring(ss.str()));
     Nyx3dScript(L"nyxAnim", ::xllama::utf8_to_wstring(m_nyx_anim));
     Nyx3dScript(L"nyxCamera", ::xllama::utf8_to_wstring(m_nyx_camera));
+    FeedNyxModels();
     if (!m_nyx_pending_panel.empty()) {
         Nyx3dScript(L"nyxPanel", m_nyx_pending_panel);
         m_nyx_pending_panel.clear();
@@ -1184,6 +1266,57 @@ winrt::fire_and_forget MainPageController::Nyx3dFeedCatalogAsync() {
     }
 }
 
+void MainPageController::HandleNyxNotify(std::wstring const& msg) {
+    ::xllama::log_output(
+        ("[xllama] nyx3d: " + ::xllama::wstring_to_utf8(msg) + "\n").c_str());
+            if (msg.rfind(L"nyx3d-ready", 0) == 0) {
+                this->OnNyx3dReady(::xllama::wstring_to_utf8(msg.substr(12)));
+            } else if (msg == L"nyx-panel-close") {
+                this->m_nyx_panel_open = false;
+                this->m_nyxTalkButton.Focus(FocusState::Keyboard);
+            } else if (msg == L"nyx-panel-open") {
+                this->m_nyx_panel_open = true;
+                this->m_nyxWebView.Focus(FocusState::Programmatic);
+            } else if (msg == L"nyx-phone-open") {
+                this->OpenNyxPhone();
+            } else if (msg.rfind(L"nyx-clip-request:", 0) == 0) {
+                this->Nyx3dFeedBundledClipAsync(::xllama::wstring_to_utf8(msg.substr(17)));
+            } else if (msg == L"nyx-models-request") {
+                this->FeedNyxModels();
+            } else if (msg.rfind(L"nyx-model-select:", 0) == 0) {
+                if (NyxSelectLibraryModel(::xllama::wstring_to_utf8(msg.substr(17))))
+                    this->m_nyxCaption.Text(L"Switching model...");
+            } else if (msg == L"nyx-catalog-request") {
+                this->Nyx3dFeedCatalogAsync();
+            } else if (msg.rfind(L"nyx-anim:", 0) == 0) {
+                this->m_nyx_anim = ::xllama::wstring_to_utf8(msg.substr(9));
+            } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
+                std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt",
+                                  std::ios::trunc);
+                out << ::xllama::wstring_to_utf8(msg.substr(11));
+            } else if (msg.rfind(L"nyx3d-loading", 0) == 0) {
+                if (this->m_nyxStatus)
+                    this->m_nyxStatus.Text(
+                        winrt::hstring((L"3D loading " + msg.substr(14) + L"%").c_str()));
+            } else if (msg.rfind(L"nyx3d-warn", 0) == 0) {
+                // Non-fatal (a bad local clip, a JS error after ready):
+                // log and note it, never tear the stage down.
+                if (this->m_nyxStatus)
+                    this->m_nyxStatus.Text(
+                        winrt::hstring((L"3D note: " + msg.substr(11)).c_str()));
+            } else if (msg.rfind(L"nyx3d-error", 0) == 0) {
+                // Fatal for this attempt, but keep the stage visible: the
+                // page shows the error text on screen, the status line
+                // repeats it, and the state file exposes it over LAN.
+                // Re-entering Nyx or pushing a renderer patch retries.
+                this->m_nyx3d_ready = false;
+                this->WriteNyxRendererState("error:" + ::xllama::wstring_to_utf8(msg.substr(12)));
+                if (this->m_nyxStatus)
+                    this->m_nyxStatus.Text(
+                        winrt::hstring((L"3D error: " + msg.substr(12)).c_str()));
+            }
+}
+
 // Click wiring lives here, called from Init(): BuildUI runs in the
 // constructor, before shared ownership exists, so weak_from_this() there
 // would be empty and every overlay button dead.
@@ -1193,58 +1326,8 @@ void MainPageController::WireNyxButtons() {
         m_nyxWebView.ScriptNotify(
             [weak](IInspectable const&,
                    winrt::Windows::UI::Xaml::Controls::NotifyEventArgs const& args) {
-                auto s = weak.lock();
-                if (!s)
-                    return;
-                std::wstring msg(args.Value().c_str());
-                ::xllama::log_output(
-                    ("[xllama] nyx3d: " + ::xllama::wstring_to_utf8(msg) + "\n").c_str());
-                if (msg.rfind(L"nyx3d-ready", 0) == 0) {
-                    s->OnNyx3dReady(::xllama::wstring_to_utf8(msg.substr(12)));
-                } else if (msg == L"nyx-panel-close") {
-                    s->m_nyx_panel_open = false;
-                    s->m_nyxTalkButton.Focus(FocusState::Keyboard);
-                } else if (msg == L"nyx-panel-open") {
-                    s->m_nyx_panel_open = true;
-                    s->m_nyxWebView.Focus(FocusState::Programmatic);
-                } else if (msg == L"nyx-phone-open") {
-                    s->OpenNyxPhone();
-                } else if (msg.rfind(L"nyx-clip-request:", 0) == 0) {
-                    s->Nyx3dFeedBundledClipAsync(::xllama::wstring_to_utf8(msg.substr(17)));
-                } else if (msg == L"nyx-models-request") {
-                    s->Nyx3dScript(L"nyxModels", ::xllama::utf8_to_wstring(NyxModelsJson()));
-                } else if (msg.rfind(L"nyx-model-select:", 0) == 0) {
-                    if (NyxSelectLibraryModel(::xllama::wstring_to_utf8(msg.substr(17))))
-                        s->m_nyxCaption.Text(L"Switching model...");
-                } else if (msg == L"nyx-catalog-request") {
-                    s->Nyx3dFeedCatalogAsync();
-                } else if (msg.rfind(L"nyx-anim:", 0) == 0) {
-                    s->m_nyx_anim = ::xllama::wstring_to_utf8(msg.substr(9));
-                } else if (msg.rfind(L"nyx-outfit:", 0) == 0) {
-                    std::ofstream out(NyxAnimationsDir().parent_path() / L"nyx-outfit.txt",
-                                      std::ios::trunc);
-                    out << ::xllama::wstring_to_utf8(msg.substr(11));
-                } else if (msg.rfind(L"nyx3d-loading", 0) == 0) {
-                    if (s->m_nyxStatus)
-                        s->m_nyxStatus.Text(
-                            winrt::hstring((L"3D loading " + msg.substr(14) + L"%").c_str()));
-                } else if (msg.rfind(L"nyx3d-warn", 0) == 0) {
-                    // Non-fatal (a bad local clip, a JS error after ready):
-                    // log and note it, never tear the stage down.
-                    if (s->m_nyxStatus)
-                        s->m_nyxStatus.Text(
-                            winrt::hstring((L"3D note: " + msg.substr(11)).c_str()));
-                } else if (msg.rfind(L"nyx3d-error", 0) == 0) {
-                    // Fatal for this attempt, but keep the stage visible: the
-                    // page shows the error text on screen, the status line
-                    // repeats it, and the state file exposes it over LAN.
-                    // Re-entering Nyx or pushing a renderer patch retries.
-                    s->m_nyx3d_ready = false;
-                    s->WriteNyxRendererState("error:" + ::xllama::wstring_to_utf8(msg.substr(12)));
-                    if (s->m_nyxStatus)
-                        s->m_nyxStatus.Text(
-                            winrt::hstring((L"3D error: " + msg.substr(12)).c_str()));
-                }
+                if (auto s = weak.lock())
+                    s->HandleNyxNotify(std::wstring(args.Value().c_str()));
             });
         m_nyxWebView.NavigationFailed(
             [weak](
@@ -1322,6 +1405,7 @@ void MainPageController::WireNyxButtons() {
     m_nyxOutfitButton.Click([weak](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = weak.lock()) {
             s->m_nyx_panel_open = true;
+            s->FeedNyxModels();
             s->Nyx3dScript(L"nyxPanel", L"outfit");
             if (s->m_nyxWebView)
                 s->m_nyxWebView.Focus(FocusState::Programmatic); // D-pad/A/B to page

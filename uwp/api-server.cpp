@@ -3710,6 +3710,42 @@ void handle_nyx_status(StreamSocket const& socket) {
             ::xllama::nyx_brain_status_json(bytes == ::xllama::kNyxBrainBytes, bytes, part);
         json.insert(json.size() - 1, brain);
     }
+    {
+        // Live voice/vision/dictation state for "is she listening?":
+        // host writes nyx-voice-state.txt (listening/speaking/conversation),
+        // vision model files + last look frame ride along by size.
+        std::string vstate;
+        read_nyx_file(local_root() / "nyx-voice-state.txt", 4096, vstate);
+        auto field = [&vstate](const char* key) {
+            const std::string k = std::string(key) + "=";
+            const std::size_t at = vstate.find(k);
+            if (at == std::string::npos) return std::string("false");
+            return vstate.compare(at + k.size(), 4, "true") == 0 ? "true" : "false";
+        };
+        auto fsize = [](const std::filesystem::path& path) {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(path, ec)
+                       ? std::filesystem::file_size(path, ec) : std::uint64_t{0};
+        };
+        const auto vdir = local_root() / "models" / "lfm25-vl-450m";
+        const std::uint64_t vlm = fsize(vdir / "LFM2.5-VL-450M-Q4_K_M.gguf");
+        const std::uint64_t mmproj = fsize(vdir / "mmproj-LFM2.5-VL-450m-Q8_0.gguf");
+        const std::uint64_t frame = fsize(local_root() / "nyx-look.jpg");
+        const std::uint64_t whisper =
+            fsize(local_root() / "models" / "whisper-base-cpu-fp32" / "decoder.onnx");
+        const std::string extra =
+            ",\"voice_state\":{\"listening\":" + field("listening") +
+            ",\"speaking\":" + field("speaking") +
+            ",\"conversation\":" + field("conversation") + "}" +
+            ",\"dictation\":{\"whisper_base_decoder_bytes\":" +
+            std::to_string(whisper) + "}" +
+            ",\"vision\":{\"model\":\"lfm25-vl-450m\",\"lm_bytes\":" +
+            std::to_string(vlm) + ",\"mmproj_bytes\":" + std::to_string(mmproj) +
+            ",\"provisioned\":" + std::string(vlm > 0 && mmproj > 0 ? "true" : "false") +
+            ",\"last_frame_bytes\":" + std::to_string(frame) +
+            ",\"inference\":\"mtmd-not-in-build\"}";
+        json.insert(json.size() - 1, extra);
+    }
     write_response(socket, "200 OK", json);
 }
 
@@ -3726,6 +3762,51 @@ void handle_nyx_reload(StreamSocket const& socket) {
     }
     ::xllama::log_output("[xllama] api: nyx reload touched (" + marker + ")\n");
     write_response(socket, "200 OK", ::xllama::nyx_reload_ok_json(marker));
+}
+
+// POST /api/nyx/say: body is plain text Roxy speaks on the TV (caption +
+// TTS). Stored with a nonce prefix; the host tick speaks unseen lines.
+void handle_nyx_say(StreamSocket const& socket, const HttpRequest& req) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    if (req.body.empty() || req.body.size() > 4096) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("say body must be 1..4096 bytes of text"));
+        return;
+    }
+    static std::atomic<std::uint64_t> seq{0};
+    const std::string line =
+        std::to_string(++seq) + "\n" + req.body;
+    if (!::xllama::replace_file_bytes(local_root() / "nyx-say.txt", line)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not store say text"));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: nyx say queued (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    write_response(socket, "200 OK", "{\"ok\":true,\"queued\":true}");
+}
+
+// POST /api/nyx/look: body is one JPEG frame for the vision model
+// (lfm25-vl-450m in LocalState\\models). Stored as nyx-look.jpg; caption
+// inference needs mtmd, which is not in this build yet.
+void handle_nyx_look(StreamSocket const& socket, const HttpRequest& req) {
+    std::lock_guard<std::mutex> lock(g_nyx_content_mtx);
+    if (req.body.size() < 100 || req.body.size() > 8 * 1024 * 1024) {
+        write_response(socket, "400 Bad Request",
+                       ollama_error_json("look body must be a JPEG frame"));
+        return;
+    }
+    if (!::xllama::replace_file_bytes(local_root() / "nyx-look.jpg", req.body)) {
+        write_response(socket, "500 Internal Server Error",
+                       ollama_error_json("could not store look frame"));
+        return;
+    }
+    ::xllama::log_output("[xllama] api: nyx look frame (" +
+                         std::to_string(req.body.size()) + " bytes)\n");
+    write_response(socket, "200 OK",
+                   "{\"ok\":true,\"frame_bytes\":" +
+                       std::to_string(req.body.size()) +
+                       ",\"vision\":\"provisioned-mtmd-pending\"}");
 }
 
 // GET /api/nyx/persona: the stored persona notes as text/plain, verbatim.
@@ -4115,6 +4196,14 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
         }
         if (route == ::xllama::ApiRoute::NyxReload) {
             handle_nyx_reload(socket);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxSay) {
+            handle_nyx_say(socket, req);
+            return;
+        }
+        if (route == ::xllama::ApiRoute::NyxLook) {
+            handle_nyx_look(socket, req);
             return;
         }
         if (route == ::xllama::ApiRoute::NyxPersona) {

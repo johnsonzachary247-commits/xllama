@@ -848,6 +848,30 @@
           "sha256": "6f92f018998fa460c74c2d0fc5338176881dc8ef4f20278cb5cb6acd3b2aa44e"
         }
       ]
+    },
+    {
+      "_comment": "LiquidAI LFM2.5-VL-450M GGUF Q4_K_M + Q8_0 mmproj: Roxy vision eye. Files provisioned to models/lfm25-vl-450m; caption inference needs libmtmd in the UWP build (pending), POST /api/nyx/look stores frames meanwhile.",
+      "name": "lfm25-vl-450m",
+      "display": "LFM2.5-VL 450M (GGUF \u00b7 vision)",
+      "model_name": "LFM2.5-VL 450M",
+      "maker": "LiquidAI",
+      "kind": "gguf",
+      "role": "vision",
+      "n_ctx": 4096,
+      "headroom_mb": 700,
+      "hf_base_url": "https://huggingface.co/LiquidAI/LFM2.5-VL-450M-GGUF/resolve/main",
+      "files": [
+        {
+          "filename": "LFM2.5-VL-450M-Q4_K_M.gguf",
+          "approx_bytes": 229000000,
+          "sha256": "1093f1331319199bbcacdbd7ecc9aa6e5678db6b55073948d0f508be90c8ab68"
+        },
+        {
+          "filename": "mmproj-LFM2.5-VL-450m-Q8_0.gguf",
+          "approx_bytes": 103000000,
+          "sha256": "ebfc428baa37efad8bae93864f914b2634a09009f91ad59f974fe1a1565d8561"
+        }
+      ]
     }
   ]
 }

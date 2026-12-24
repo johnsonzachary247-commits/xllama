@@ -62,6 +62,8 @@ enum class ApiRoute {
     NyxBrainLicense,   // PUT /api/nyx/brain/license: catalogue LICENSE file
     NyxBrainFinalize,  // POST /api/nyx/brain/finalize: verify + promote .part
     NyxBrainUpload,    // GET /api/nyx/brain/upload: PC upload page (chunked)
+    NyxSay,            // POST /api/nyx/say: speak body text on the TV
+    NyxLook,           // POST /api/nyx/look: store a vision frame (JPEG body)
 };
 
 struct ApiRouteEntry {
@@ -124,6 +126,8 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"PUT", "/api/nyx/brain/license", ApiRoute::NyxBrainLicense},
     {"POST", "/api/nyx/brain/finalize", ApiRoute::NyxBrainFinalize},
     {"GET", "/api/nyx/brain/upload", ApiRoute::NyxBrainUpload},
+    {"POST", "/api/nyx/say", ApiRoute::NyxSay},
+    {"POST", "/api/nyx/look", ApiRoute::NyxLook},
 };
 
 constexpr ApiRoute resolve_api_route(std::string_view method, std::string_view path) {

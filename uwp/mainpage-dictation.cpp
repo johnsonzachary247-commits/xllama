@@ -127,7 +127,22 @@ winrt::fire_and_forget MainPageController::BeginDictation(bool hold) {
         ShowDictationSetup();
         co_return;
     }
-    const auto entry = transcription_entry(CachedManifest(), m_dictation_model);
+    auto entry = transcription_entry(CachedManifest(), m_dictation_model);
+    // Fallback: configured model not on console but whisper-base is
+    // (provisioned via portal) -> use base instead of a failing download.
+    if (entry && m_dictation_model != "whisper-base-cpu-fp32") {
+        std::vector<std::wstring> want;
+        for (const auto& f : entry->files)
+            want.push_back(f.filename);
+        if (!::xllama::IsModelProvisioned(entry->name, want) &&
+            ::xllama::IsModelProvisioned(L"whisper-base-cpu-fp32", {})) {
+            log_output("[xllama] dictation: " + m_dictation_model +
+                       " missing, falling back to whisper-base-cpu-fp32\n");
+            m_dictation_model = "whisper-base-cpu-fp32";
+            SaveSettings();
+            entry = transcription_entry(CachedManifest(), m_dictation_model);
+        }
+    }
     if (!entry) {
         SetStatus(L"The dictation model '" + ::xllama::utf8_to_wstring(m_dictation_model) +
                       L"' is not a speech-to-text model in the catalogue. Choose one in "

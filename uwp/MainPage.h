@@ -120,6 +120,11 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void WriteNyxRendererState(std::string const& state);
     void Nyx3dScript(std::wstring const& fn, std::wstring const& arg);
     void OnNyx3dReady(std::string const& clips);
+    void HandleNyxNotify(std::wstring const& msg);
+    winrt::fire_and_forget NyxDrainOutboxAsync();
+    void FeedNyxModels();
+    void WriteNyxVoiceState();
+    std::string m_nyx_say_seen;
     winrt::fire_and_forget NyxPollReadyAsync();
     void OpenNyxPhone();
     void CloseNyxPhone();

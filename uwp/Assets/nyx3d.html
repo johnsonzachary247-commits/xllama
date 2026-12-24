@@ -23,16 +23,17 @@
      across the top, icon rail down the right, sleek purple glass. */
   #tabs { position:absolute; top:14px; left:50%; transform:translateX(-50%);
           display:flex; gap:6px; z-index:5; }
-  #tabs .tab { padding:7px 18px; border-radius:999px; cursor:pointer;
-          background:rgba(24,12,44,.72); color:#c9a7ff; font:600 15px sans-serif;
+  #tabs .tab { padding:5px 14px; border-radius:999px; cursor:pointer;
+          background:rgba(24,12,44,.72); color:#c9a7ff; font:600 13px sans-serif;
           letter-spacing:2px; border:1px solid rgba(201,167,255,.35); }
   #tabs .tab.sel { background:#5b2ea6; color:#fff; }
   #toast { position:absolute; left:50%; bottom:26px; transform:translateX(-50%);
           background:rgba(24,12,44,.85); color:#fff; font:600 20px sans-serif;
           padding:9px 22px; border-radius:999px; display:none; z-index:7;
           border:1px solid rgba(255,179,209,.5); }
-  #hints { position:absolute; left:16px; bottom:12px; color:rgba(243,234,255,.75);
-          font:15px sans-serif; text-shadow:0 1px 3px #000; z-index:4; }
+  #hints { position:absolute; left:50%; transform:translateX(-50%);
+          bottom:8px; white-space:nowrap; color:rgba(243,234,255,.65);
+          font:13px sans-serif; text-shadow:0 1px 3px #000; z-index:4; }
   /* Character carousel (same 3-visible ring as Companion House). */
   #carousel { position:absolute; inset:0; display:none; z-index:8; pointer-events:none; }
   #carousel .cname { position:absolute; bottom:9%; transform:translateX(-50%);
@@ -46,7 +47,7 @@
 <canvas id="c"></canvas>
 <div id="dbg"></div>
 <div id="tabs"></div>
-<div id="toast"></div><div id="hints">Y panel &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit 360 &middot; D-pad up/down zoom &middot; R3 reset view</div>
+<div id="toast"></div><div id="hints">Y/Start panel &middot; View characters &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit 360 &middot; D-pad up/down zoom &middot; R3 reset view</div>
 <div id="panel"></div>
 <div id="carousel"><div class="cname" id="cnameL"></div><div class="cname" id="cnameC"></div><div class="cname" id="cnameR"></div><div class="chint">D-pad left/right &middot; A select &middot; B back</div></div>
 <script src="three.min.js"></script>
@@ -75,8 +76,16 @@
     toastTimer = setTimeout(function () { el.style.display = 'none'; }, 1800);
   }
   function dbg(s) { if (debug) { dbgEl.style.display = 'block'; dbgEl.textContent += s + '\n'; } }
+  var outbox = [];
+  window.nyxDrainOutbox = function () {
+    var out = outbox.join('\n'); outbox = []; return out;
+  };
   function notify(s) {
     dbg(s);
+    // ScriptNotify is not delivered from the stream-resolver origin
+    // (proven: no notify ever reached the host log), so queue every
+    // message for the host's InvokeScript poll as well.
+    outbox.push(s);
     try { if (window.external && window.external.notify) window.external.notify(s); } catch (e) {}
   }
   // Fatal-for-this-attempt errors stay on screen (the host keeps the stage
@@ -1601,7 +1610,8 @@
   function loadCarouselModel(m) {
     if (carousel.models[m.name]) return;
     carousel.models[m.name] = 'loading';
-    var url = m.name === 'bundled' ? 'nyx-model.glb' : 'models/' + m.name;
+    var url = m.name === 'bundled' ? 'models/bundled.glb'
+      : (m.activeOnly ? 'nyx-model.glb' : 'models/' + m.name);
     var xhr = new XMLHttpRequest();
     xhr.open('GET', url, true); xhr.responseType = 'arraybuffer';
     xhr.onload = function () {
@@ -1652,8 +1662,9 @@
     document.getElementById('cnameR').textContent = list[(i + 1) % n].label;
     document.getElementById('cnameR').style.left = '82%';
   }
+  window.nyxCarouselOpen = function () { openCarousel(); };
   function openCarousel() {
-    if (!libraryAsked) { libraryAsked = true; notify('nyx-models-request'); }
+    libraryAsked = true; notify('nyx-models-request');
     var list = carList();
     carousel.open = true;
     carousel.idx = 0;
@@ -1908,6 +1919,7 @@
     if (!held(0)) armA = false;
     // Always sample every button we care about so padPrev never goes stale.
     var pA = pressed(0), pB = pressed(1), pY = pressed(3);
+    var pView = pressed(8), pStart = pressed(9);
     var pLB = pressed(4), pRB = pressed(5), pLT = pressed(6), pRT = pressed(7);
     var pUp = pressed(12), pDown = pressed(13);
     var pLeft = pressed(14), pRight = pressed(15);
@@ -1925,7 +1937,9 @@
       }
       return;
     }
-    if (pY) { window.nyxPanel(''); if (panelOpen) notify('nyx-panel-open'); return; }
+    if (pStart || pY) { window.nyxPanel('');
+      if (panelOpen) notify('nyx-panel-open'); return; }
+    if (pView) { openCarousel(); return; }
     if (pLB) cycleCamera(-1);
     if (pRB) cycleCamera(1);
     if (pLT) cycleAnim(-1);
