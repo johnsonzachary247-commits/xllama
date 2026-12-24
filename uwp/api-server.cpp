@@ -3720,7 +3720,7 @@ void handle_nyx_status(StreamSocket const& socket) {
             const std::string k = std::string(key) + "=";
             const std::size_t at = vstate.find(k);
             if (at == std::string::npos) return std::string("false");
-            return vstate.compare(at + k.size(), 4, "true") == 0 ? "true" : "false";
+            return std::string(vstate.compare(at + k.size(), 4, "true") == 0 ? "true" : "false");
         };
         auto fsize = [](const std::filesystem::path& path) {
             std::error_code ec;
