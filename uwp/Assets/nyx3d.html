@@ -33,6 +33,13 @@
           border:1px solid rgba(255,179,209,.5); }
   #hints { position:absolute; left:16px; bottom:12px; color:rgba(243,234,255,.75);
           font:15px sans-serif; text-shadow:0 1px 3px #000; z-index:4; }
+  /* Character carousel (same 3-visible ring as Companion House). */
+  #carousel { position:absolute; inset:0; display:none; z-index:8; pointer-events:none; }
+  #carousel .cname { position:absolute; bottom:9%; transform:translateX(-50%);
+          color:#c9a7ff; font:600 22px sans-serif; text-shadow:0 2px 6px #000; }
+  #cnameC { color:#fff; font-size:34px; bottom:11%; }
+  #carousel .chint { position:absolute; bottom:4%; left:50%; transform:translateX(-50%);
+          color:rgba(243,234,255,.8); font:17px sans-serif; text-shadow:0 1px 3px #000; }
 </style>
 </head>
 <body>
@@ -41,6 +48,7 @@
 <div id="tabs"></div>
 <div id="toast"></div><div id="hints">Y panel &middot; LB/RB camera &middot; LT/RT animation &middot; right stick orbit 360 &middot; D-pad up/down zoom &middot; R3 reset view</div>
 <div id="panel"></div>
+<div id="carousel"><div class="cname" id="cnameL"></div><div class="cname" id="cnameC"></div><div class="cname" id="cnameR"></div><div class="chint">D-pad left/right &middot; A select &middot; B back</div></div>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
 <script>
@@ -1453,7 +1461,8 @@
       }
     }
 
-    renderer.render(scene, camera);
+    if (carousel.open) drawCarousel(dt);
+    else renderer.render(scene, camera);
     ticking = false;
   }
 
@@ -1569,8 +1578,129 @@
   var libraryAsked = false;
   window.nyxModels = function (json) {
     try { library = JSON.parse(String(json || '{}')); } catch (e) { return; }
-    if (panelOpen) buildPanel();
+    if (carousel.open) { drawCarouselNames();
+      carList().forEach(function (m, i) {
+        setTimeout(function () { loadCarouselModel(m); }, i * 1500); }); }
+    else if (panelOpen) buildPanel();
   };
+
+  // ---- Character select carousel: exact Companion House ring ----
+  // 3 visible, center full-size lit, sides smaller/dimmer/angled,
+  // smooth rotation. Preview GLBs stream from the host library route
+  // (models/<file>); A asks the host to switch the live model.
+  var carousel = { open:false, idx:0, angle:0, target:0, models:{}, mixers:[] };
+  var carScene = new THREE.Scene();
+  carScene.background = new THREE.Color(0x120a20);
+  carScene.add(new THREE.HemisphereLight(0xfff2ff, 0x33224d, 1.1));
+  var carSun = new THREE.DirectionalLight(0xffffff, 1.0);
+  carSun.position.set(2, 4, 5); carScene.add(carSun);
+  carScene.fog = new THREE.Fog(0x120a20, 3.6, 6.5);
+  var carCam = new THREE.PerspectiveCamera(42, 1, 0.1, 50);
+  carCam.position.set(0, 1.06, 3.3); carCam.lookAt(0, 0.92, 0);
+  function carList() { return library.models || []; }
+  function loadCarouselModel(m) {
+    if (carousel.models[m.name]) return;
+    carousel.models[m.name] = 'loading';
+    var url = m.name === 'bundled' ? 'nyx-model.glb' : 'models/' + m.name;
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true); xhr.responseType = 'arraybuffer';
+    xhr.onload = function () {
+      if (!xhr.response || xhr.response.byteLength < 100) {
+        carousel.models[m.name] = 'missing'; return;
+      }
+      new THREE.GLTFLoader().parse(xhr.response, '', function (g) {
+        var mdl = g.scene;
+        var box = new THREE.Box3().setFromObject(mdl);
+        var h = box.max.y - box.min.y, sc = h > 0 ? 1.72 / h : 1;
+        mdl.scale.setScalar(sc); mdl.position.y = -box.min.y * sc;
+        var wrap = new THREE.Group(); wrap.add(mdl); carScene.add(wrap);
+        var seen = {}, mats = [];
+        mdl.traverse(function (o) {
+          if (!o.isMesh) return;
+          (Array.isArray(o.material) ? o.material : [o.material])
+            .forEach(function (mat) {
+              if (!mat || seen[mat.uuid]) return; seen[mat.uuid] = 1;
+              mats.push({ mat: mat,
+                color: mat.color ? mat.color.clone() : null,
+                emissive: mat.emissive ? mat.emissive.clone() : null });
+            });
+        });
+        wrap.userData.mats = mats;
+        carousel.models[m.name] = wrap;
+        var clip = null;
+        (g.animations || []).forEach(function (a) {
+          if (!clip && /idle/i.test(a.name)) clip = a;
+        });
+        if (!clip && g.animations && g.animations.length) clip = g.animations[0];
+        if (clip) {
+          var mx = new THREE.AnimationMixer(mdl);
+          mx.clipAction(clip).play(); carousel.mixers.push(mx);
+        }
+      }, function () { carousel.models[m.name] = 'missing'; });
+    };
+    xhr.onerror = function () { carousel.models[m.name] = 'missing'; };
+    xhr.send();
+  }
+  function drawCarouselNames() {
+    var list = carList(), n = list.length, i = carousel.idx;
+    if (!n) return;
+    document.getElementById('cnameC').textContent =
+      list[i].label + (list[i].name === library.active ? ' \u2713' : '');
+    document.getElementById('cnameC').style.left = '50%';
+    document.getElementById('cnameL').textContent = list[(i - 1 + n) % n].label;
+    document.getElementById('cnameL').style.left = '18%';
+    document.getElementById('cnameR').textContent = list[(i + 1) % n].label;
+    document.getElementById('cnameR').style.left = '82%';
+  }
+  function openCarousel() {
+    if (!libraryAsked) { libraryAsked = true; notify('nyx-models-request'); }
+    var list = carList();
+    carousel.open = true;
+    carousel.idx = 0;
+    list.forEach(function (m, i) { if (m.name === library.active) carousel.idx = i; });
+    carousel.angle = carousel.target = carousel.idx;
+    list.forEach(function (m, i) {
+      setTimeout(function () { loadCarouselModel(m); }, i * 1500);
+    });
+    document.getElementById('carousel').style.display = 'block';
+    panelEl.style.display = 'none';
+    drawCarouselNames();
+  }
+  function closeCarousel() {
+    carousel.open = false;
+    document.getElementById('carousel').style.display = 'none';
+    if (panelOpen) { panelEl.style.display = 'block'; buildPanel(); }
+  }
+  function carouselMove(dir) {
+    var n = carList().length; if (!n) return;
+    carousel.idx = ((carousel.idx + dir) % n + n) % n;
+    carousel.target += dir; drawCarouselNames();
+  }
+  function drawCarousel(dt) {
+    carousel.angle += (carousel.target - carousel.angle) *
+      Math.min(1, dt * 7);
+    var list = carList(), n = list.length;
+    list.forEach(function (m, i) {
+      var w = carousel.models[m.name];
+      if (!w || typeof w === 'string') return;
+      var rel = i - carousel.angle;
+      rel = ((rel % n) + n * 1.5) % n - n / 2;
+      var a = rel * 0.78;
+      w.position.set(Math.sin(a) * 2.5,
+        Math.sin(elapsed * 1.8 + i) * 0.015, Math.cos(a) * 2.5 - 2.5);
+      w.rotation.y = -a * 0.7 + Math.sin(elapsed * 0.9 + i * 2) * 0.04;
+      w.scale.setScalar(Math.max(0.82, 1.12 - Math.abs(rel) * 0.3));
+      var bright = Math.max(0.34, 1 - Math.abs(rel) * 0.62);
+      (w.userData.mats || []).forEach(function (e) {
+        if (e.color) e.mat.color.copy(e.color).multiplyScalar(bright);
+        if (e.emissive) e.mat.emissive.copy(e.emissive).multiplyScalar(bright);
+      });
+      w.visible = Math.abs(rel) < 1.5;
+    });
+    carousel.mixers.forEach(function (mx) { mx.update(dt); });
+    carCam.aspect = camera.aspect; carCam.updateProjectionMatrix();
+    renderer.render(carScene, carCam);
+  }
   var selIdx = 0, armA = false, navRepeatAt = 0;
   function buildPanel() {
     var keepScroll = panelEl.scrollTop;
@@ -1603,12 +1733,10 @@
     });
     if (!hairPlaced) outfitRows += hairRow;
     if (!libraryAsked) { libraryAsked = true; notify('nyx-models-request'); }
-    var html = '<h3 data-sec="models">Models</h3>';
-    (library.models || []).forEach(function (m) {
-      html += '<div class="row" data-kind="model" data-name="' + m.name + '">' +
-        m.label + '<span class="st">' +
-        (library.active === m.name ? 'active' : 'switch') + '</span></div>';
-    });
+    var html = '<h3 data-sec="models">Character</h3>' +
+      '<div class="row" data-kind="carousel" data-name="carousel">' +
+      'Character select<span class="st">' +
+      ((library.models || []).length) + ' models</span></div>';
     html += outfitRows ? '<h3 data-sec="outfit">Outfit</h3>' + outfitRows : '';
     html += '<h3 data-sec="animations">Animations (' + catalog.length + ')</h3>';
     html += '<div class="row" data-kind="filter" data-name="filter">Show: ' +
@@ -1702,6 +1830,7 @@
         : (cur === 'off' ? 'long' : 'off');
       delete outfit.Hair;  // superseded by HairLength
       applyOutfit(); saveOutfit(); buildPanel();
+    } else if (kind === 'carousel') { openCarousel();
     } else if (kind === 'model') {
       if (library.active !== name) {
         library.active = name; toast('Switching model...');
@@ -1782,6 +1911,20 @@
     var pLB = pressed(4), pRB = pressed(5), pLT = pressed(6), pRT = pressed(7);
     var pUp = pressed(12), pDown = pressed(13);
     var pLeft = pressed(14), pRight = pressed(15);
+    if (carousel.open) {
+      if (pLeft) carouselMove(-1);
+      if (pRight) carouselMove(1);
+      if (pB) closeCarousel();
+      else if (pA && !armA) {
+        var cm = carList()[carousel.idx];
+        if (cm && library.active !== cm.name) {
+          library.active = cm.name; toast('Switching model...');
+          notify('nyx-model-select:' + cm.name);
+        }
+        closeCarousel();
+      }
+      return;
+    }
     if (pY) { window.nyxPanel(''); if (panelOpen) notify('nyx-panel-open'); return; }
     if (pLB) cycleCamera(-1);
     if (pRB) cycleCamera(1);

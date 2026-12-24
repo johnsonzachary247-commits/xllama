@@ -418,6 +418,24 @@ struct NyxRendererResolver
             stream.Seek(0);
             co_return stream;
         }
+        // Character carousel previews: models/<file>.glb streams from the
+        // LocalState avatar library (sanitized name, .glb only).
+        if (path.find(L"/models/") != std::wstring::npos &&
+            name.size() > 4 && name.compare(name.size() - 4, 4, ".glb") == 0 &&
+            name.find_first_of("/\\") == std::string::npos) {
+            const auto file = NyxLibraryRoot() / L"nyx-models" /
+                              ::xllama::utf8_to_wstring(name);
+            std::vector<std::uint8_t> bytes;
+            if (!ReadWholeFile(file, bytes)) co_return nullptr;
+            using namespace winrt::Windows::Storage::Streams;
+            InMemoryRandomAccessStream stream;
+            DataWriter writer(stream);
+            writer.WriteBytes(bytes);
+            writer.StoreAsync().get();
+            writer.DetachStream();
+            stream.Seek(0);
+            co_return stream;
+        }
         if (!::xllama::nyx_renderer_file_cap(name)) {
             ::xllama::log_output(("[xllama] nyx3d: resolver refused '" + name + "'\n").c_str());
             co_return nullptr;
